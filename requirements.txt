@@ -1,0 +1,18 @@
+# Python 3.10. Install with:
+#   python3 -m pip install -r requirements.txt
+# The extra index provides the CUDA 12.1 build of PyTorch on Linux; other
+# platforms fall back to the default PyPI wheel.
+--extra-index-url https://download.pytorch.org/whl/cu121
+
+# training (scripts/train.py and rnnoise/torch/rnnoise)
+torch==2.5.1
+tqdm==4.70.1
+
+# audio, features, and metrics
+numpy==1.24.3
+scipy==1.14.1
+pesq==0.0.4
+pystoi==0.4.1
+
+# optional, only for the dnsmos metric
+# onnxruntime==1.19.2
