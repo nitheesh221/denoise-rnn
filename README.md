@@ -129,7 +129,7 @@ On macOS: `brew install git wget autoconf automake libtool pkg-config ffmpeg`.
 ### 3.2 Get this repository
 
 ```bash
-git clone -b cursor/rnnoise-train-infer-guide-7d71 https://origin.cursor.com/git/qwen-ft-unified/RNN.git ~/rnnoise_train
+git clone https://github.com/nitheesh221/denoise-rnn.git ~/rnnoise_train
 cd ~/rnnoise_train
 ```
 
