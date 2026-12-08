@@ -13,7 +13,7 @@ A complete, from-scratch guide to the [Xiph RNNoise](https://gitlab.xiph.org/xip
 | 4 | [Folder structure](#4-folder-structure) | Every folder and file, who creates it, and what is in it |
 | 5 | [Scripts at a glance](#5-scripts-at-a-glance) | The five scripts, their order, and the helper modules |
 | 6 | [Online dataset](#6-online-dataset) | Links, what is downloaded, archive structure, how clips are cut, resulting folders |
-| 7 | [Local dataset](#7-local-dataset) | How to sort and place your own files, supported formats, how they are converted |
+| 7 | [Local dataset](#7-local-dataset) | How to sort and place your own files, supported formats, how they are converted, and the large Xiph dataset (7.5) |
 | 8 | [Building the dataset](#8-building-the-dataset) | `build_dataset.py`: what it does step by step, arguments, outputs, the train/val/test split |
 | 9 | [Training](#9-training) | `train.py`: command, how it works, GPU selection, validation, top-N, outputs, all arguments |
 | 10 | [Hyperparameters](#10-hyperparameters) | Each hyperparameter, what it does, default, when to change it, and where to change it in the code |
@@ -260,6 +260,7 @@ rnnoise_train/                                 project folder (this repository)
 | Order | Script | Input | Output |
 | --- | --- | --- | --- |
 | 1 | `download_small_dataset.py` | internet | `data/raw/online/{speech,noise}/` |
+| 1 | `download_xiph_dataset.py` | internet | `data/raw/xiph/{speech,noise,fg_noise,rirs}/` (large, section 7.5) |
 | 2 | `build_dataset.py` | speech and noise folders | `data/dataset/<name>/` (split, features, test pairs) |
 | 3 | `train.py` | a built dataset | `runs/<name>/` (checkpoints, logs) |
 | 4 | `infer.py` | a model + a file or folder | `outputs/<name>/` (denoised wavs, `inference.csv`) |
@@ -403,6 +404,71 @@ Then train and test exactly as in sections 9 and 11 with the new dataset folder.
 
 With only 10 local files, 15% validation and 15% test is one or two files each. That is enough to get numbers, but expect them to vary a lot.
 
+### 7.5 Large public dataset (Xiph training data)
+
+The 30-clip online set in section 6 only tests the pipeline. To train a model that converges, use the data the released RNNoise model was trained on. All of it is 48 kHz and needs no conversion.
+
+| File | Size | Content | Used as |
+| --- | --- | --- | --- |
+| `tts_speech_48k.sw` | 67 GB, about 195 h | Clean speech, 58 OpenSLR corpora, many languages | Speech |
+| `background_noise_v2.sw` | 1.3 GB, 3.8 h | Background noise | Noise |
+| `contrib_noise.sw` | 1.0 GB, 2.9 h | Filtered user-contributed noise | Noise |
+| `foreground_noise_v2.sw` | 0.4 GB, 1.1 h | Keyboard, clicks, and other transients | Foreground noise |
+| `measured_rirs-v3.tar.gz` | 10 MB | 72 measured room impulse responses | Reverb (`--rir-list`) |
+
+Source: https://media.xiph.org/rnnoise/data/
+
+`scripts/download_xiph_dataset.py` downloads them. The speech file is one long concatenation, so instead of fetching all 67 GB it fetches `--preset` worth of GB as 50 MB regions spread evenly over the file (HTTP range requests). Every corpus and language is represented. The noise files are always downloaded in full. Each region is cut into 20 s wav clips under `data/raw/xiph/`.
+
+| Preset | Speech downloaded | Speech hours | Total disk (raw clips) | Download time (about 1 Gbit/s) |
+| --- | --- | --- | --- | --- |
+| `small` | 5 GB | 14.5 h | 7.7 GB | about 1.5 min |
+| `medium` (default) | 20 GB | 58 h | 22.7 GB | about 5 min |
+| `large` | 40 GB | 116 h | 42.7 GB | about 10 min |
+| `full` | 67 GB | 195 h | 69.7 GB | about 15 min |
+
+Run these from the project folder on your own machine, in order:
+
+```bash
+# 1. data (rerunnable: finished regions are skipped, interrupted ones are redone)
+python3 scripts/download_xiph_dataset.py --root . --preset medium
+
+# 2. dataset: split, concatenate, validation/test pairs, features with reverb
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/xiph/speech --noise-dir data/raw/xiph/noise \
+  --fg-noise-dir data/raw/xiph/fg_noise --rir-list data/raw/xiph/rir_list.txt \
+  --split-by folder --val-ratio 0.1 --test-ratio 0.1 --mix-files 25 --no-split-copies \
+  --train-sequences 20000 --val-sequences 1000 --jobs "$(nproc)" \
+  --out data/dataset/xiph_medium
+```
+
+Choices in the second command:
+
+- `--split-by folder` keeps each downloaded region (about 4 minutes of one recording session) entirely in train, val, or test. With the default per-file split, neighbouring 20 s clips of the same session would land in different splits and the validation score would be too optimistic.
+- `--mix-files 25` makes the validation and test pairs from 25 speech and 25 noise files per split (100 pairs at 4 SNRs) instead of every file. Scoring thousands of pairs every epoch would be very slow.
+- `--no-split-copies` skips the extra `train/ val/ test/` wav copies, which would duplicate the whole dataset on disk. The PCM files, features, and the `mixes/` pairs are still written.
+- `--rir-list` adds reverberation to the training features.
+
+How many sequences to dump (each is 20 s and 0.78 MB):
+
+| Goal | `--train-sequences` | Features size | `dump_features` time (4 cores, measured) | Comment |
+| --- | --- | --- | --- | --- |
+| Quick check | 5,000 | 3.9 GB | about 4 min | Pipeline test only |
+| Fine-tune the released model | 20,000 | 15.7 GB | about 16 min | Good start with `--init pretrained` |
+| Strong fine-tune | 50,000 | 39 GB | about 40 min | Use with `large` or `full` speech |
+| Train from scratch | 200,000 | 157 GB | about 2.7 h | Needs `--init none`, see section 10.3 |
+
+Time scales with sequences divided by CPU cores (about 8 sequences per second per core). RAM is not a limit, because training reads the feature file from disk.
+
+Check the result before training:
+
+```bash
+python3 -m json.tool data/dataset/xiph_medium/dataset.json | head -40
+ls -lh data/dataset/xiph_medium/features/
+```
+
+It should show `train.f32` of `train-sequences x 0.784 MB`, split hours that match your ratios, and 100 pairs each under `val/mixes.csv` and `test/mixes.csv`. Then train with the command from section 9, pointing `--dataset` at `data/dataset/xiph_medium`.
+
 ---
 
 ## 8. Building the dataset
@@ -467,6 +533,9 @@ data/dataset/online_v1/
 | `--mix-snrs` | 0 5 10 15 | SNRs in dB for val/test pairs. 0 is very noisy, 15 is mild |
 | `--rir-list FILE` | none | Text file, one room-impulse-response path per line (raw float32), adds reverb |
 | `--jobs` | min(8, CPUs) | Parallel `dump_features` processes |
+| `--split-by` | `file` | `file`, or `folder` to keep each first-level sub-folder in one split (section 7.5) |
+| `--mix-files N` | 0 (all) | Make val/test pairs from at most N speech and N noise files per split |
+| `--no-split-copies` | off | Do not write the `<split>/<kind>/*.wav` copies (saves disk on large datasets) |
 | `--skip-features` | off | Only split, convert, and make pairs (no `.f32`) |
 | `--overwrite` | off | Delete and rebuild a non-empty `--out` folder |
 | `--rnnoise-dir` | `./rnnoise` | Upstream checkout |
