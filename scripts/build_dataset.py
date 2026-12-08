@@ -72,19 +72,70 @@ def gather(dirs: list[Path], kind: str) -> list[Path]:
     return files
 
 
-def split_files(files: list[Path], val_ratio: float, test_ratio: float, seed: int) -> dict[str, list[Path]]:
-    order = sorted(files, key=lambda p: str(p))
+def group_key(path: Path, roots: list[Path], split_by: str) -> str:
+    if split_by == "file":
+        return str(path)
+    for root in roots:
+        try:
+            rel = path.relative_to(root.resolve())
+        except ValueError:
+            continue
+        return str(root.resolve() / rel.parts[0]) if len(rel.parts) > 1 else str(path)
+    return str(path.parent)
+
+
+def split_files(files: list[Path], roots: list[Path], split_by: str, val_ratio: float, test_ratio: float, seed: int) -> dict[str, list[Path]]:
+    groups: dict[str, list[Path]] = {}
+    for path in files:
+        groups.setdefault(group_key(path, roots, split_by), []).append(path)
+    order = sorted(groups)
     random.Random(seed).shuffle(order)
     n_train, n_val, _ = split_counts(len(order), val_ratio, test_ratio)
-    return {
-        "train": sorted(order[:n_train]),
-        "val": sorted(order[n_train : n_train + n_val]),
-        "test": sorted(order[n_train + n_val :]),
-    }
+    parts = {"train": order[:n_train], "val": order[n_train : n_train + n_val], "test": order[n_train + n_val :]}
+    return {split: sorted(p for key in keys for p in groups[key]) for split, keys in parts.items()}
 
 
-def unique_name(path: Path, used: set[str]) -> str:
-    name = path.stem
+def display_name(path: Path, roots: list[Path]) -> str:
+    for root in roots:
+        try:
+            return "-".join(path.relative_to(root.resolve()).with_suffix("").parts)
+        except ValueError:
+            continue
+    return path.stem
+
+
+def spread(items: list, limit: int) -> list:
+    """Up to `limit` items evenly spaced over the list (all when limit <= 0)."""
+    if limit <= 0 or len(items) <= limit:
+        return list(items)
+    return [items[int(i * len(items) / limit)] for i in range(limit)]
+
+
+class PcmWriter:
+    """Appends audio to a raw 16-bit PCM file without holding it in memory."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.handle = path.open("wb")
+        self.samples = 0
+
+    def add(self, audio: np.ndarray) -> None:
+        rt.to_int16(audio).tofile(self.handle)
+        self.samples += len(audio)
+
+    def close(self, min_seconds: float) -> tuple[float, float, bool]:
+        self.handle.close()
+        raw_seconds = self.samples / rt.SAMPLE_RATE
+        need = int(min_seconds * rt.SAMPLE_RATE)
+        if 0 < self.samples < need:
+            signal = np.fromfile(self.path, dtype=np.int16)
+            np.tile(signal, -(-need // len(signal)))[:need].tofile(self.path)
+            return raw_seconds, need / rt.SAMPLE_RATE, True
+        return raw_seconds, raw_seconds, False
+
+
+def unique_name(name: str, used: set[str]) -> str:
     candidate = name
     index = 1
     while candidate in used:
@@ -92,19 +143,6 @@ def unique_name(path: Path, used: set[str]) -> str:
         candidate = f"{name}_{index}"
     used.add(candidate)
     return candidate
-
-
-def write_pcm(audios: list[np.ndarray], path: Path, min_seconds: float) -> tuple[float, float, bool]:
-    signal = np.concatenate(audios) if audios else np.zeros(0)
-    raw_seconds = len(signal) / rt.SAMPLE_RATE
-    tiled = False
-    need = int(min_seconds * rt.SAMPLE_RATE)
-    if 0 < len(signal) < need:
-        signal = np.tile(signal, -(-need // len(signal)))[:need]
-        tiled = True
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rt.to_int16(signal).tofile(path)
-    return raw_seconds, len(signal) / rt.SAMPLE_RATE, tiled
 
 
 def dump_features(dump_bin: Path, speech: Path, noise: Path, fg: Path, out: Path, count: int, jobs: int, rir_list: Path | None) -> None:
@@ -196,6 +234,12 @@ def main() -> None:
     parser.add_argument("--mix-snrs", type=float, nargs="+", default=[0.0, 5.0, 10.0, 15.0], help="SNRs in dB for val/test mixes")
     parser.add_argument("--rir-list", type=Path, default=None, help="optional list of RIR files for reverberation")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="parallel dump_features processes")
+    parser.add_argument("--split-by", choices=["file", "folder"], default="file",
+                        help="file: split single files; folder: keep each first-level sub-folder in one split (default file)")
+    parser.add_argument("--mix-files", type=int, default=0,
+                        help="val/test pairs from at most N speech and N noise files per split, evenly spread (default 0 = all)")
+    parser.add_argument("--no-split-copies", action="store_true",
+                        help="do not write <split>/<kind>/*.wav copies (saves disk on large datasets)")
     parser.add_argument("--skip-features", action="store_true", help="only split, convert, and mix")
     parser.add_argument("--overwrite", action="store_true", help="replace an existing dataset folder")
     args = parser.parse_args()
@@ -213,43 +257,66 @@ def main() -> None:
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
 
+    roots = {"speech": args.speech_dir, "noise": args.noise_dir, "fg_noise": args.fg_noise_dir}
     sources = {
-        "speech": split_files(gather(args.speech_dir, "speech"), args.val_ratio, args.test_ratio, args.seed),
-        "noise": split_files(gather(args.noise_dir, "noise"), args.val_ratio, args.test_ratio, args.seed + 1),
+        "speech": split_files(gather(args.speech_dir, "speech"), args.speech_dir, args.split_by, args.val_ratio, args.test_ratio, args.seed),
+        "noise": split_files(gather(args.noise_dir, "noise"), args.noise_dir, args.split_by, args.val_ratio, args.test_ratio, args.seed + 1),
     }
     if args.fg_noise_dir:
         fg_files = gather(args.fg_noise_dir, "foreground noise")
         sources["fg_noise"] = {"train": sorted(fg_files), "val": [], "test": []}
 
+    pcm_dir = out / "pcm"
+    pcm_info = {}
     manifest_rows = []
-    loaded: dict[str, dict[str, list[tuple[str, Path, np.ndarray]]]] = {}
+    stats: dict[str, dict[str, dict[str, float]]] = {}
+    mix_items: dict[str, dict[str, list[tuple[str, Path, np.ndarray]]]] = {"speech": {}, "noise": {}}
     for kind, splits in sources.items():
-        loaded[kind] = {}
+        stats[kind] = {}
         for split in SPLITS:
             dest = out / split / kind
-            dest.mkdir(parents=True, exist_ok=True)
+            if not args.no_split_copies:
+                dest.mkdir(parents=True, exist_ok=True)
+            for_mixes = set(spread(splits[split], args.mix_files)) if kind in mix_items and split in ("val", "test") else set()
+            writer = PcmWriter(pcm_dir / f"{split}_{kind}.pcm") if split in ("train", "val") and splits[split] else None
             used: set[str] = set()
             items = []
+            files = 0
+            samples = 0
             for src in splits[split]:
-                name = unique_name(src, used)
+                name = unique_name(display_name(src, roots[kind]), used)
                 audio = rt.load_audio(src)
                 if len(audio) < rt.FRAME_SIZE * 2:
                     print(f"skipping {src}: shorter than 20 ms")
                     continue
-                rt.write_wav(dest / f"{name}.wav", audio)
-                items.append((name, src, audio))
+                if not args.no_split_copies:
+                    rt.write_wav(dest / f"{name}.wav", audio)
+                if writer is not None:
+                    writer.add(audio)
+                if src in for_mixes:
+                    items.append((name, src, audio))
+                files += 1
+                samples += len(audio)
                 manifest_rows.append({
                     "kind": kind, "split": split, "name": name,
-                    "file": f"{split}/{kind}/{name}.wav", "source": str(src),
+                    "file": "" if args.no_split_copies else f"{split}/{kind}/{name}.wav", "source": str(src),
                     "duration_s": round(len(audio) / rt.SAMPLE_RATE, 3),
                 })
-            loaded[kind][split] = items
-            if items:
-                print(f"{split:5s} {kind:8s} {len(items):4d} files  {sum(len(a) for _, _, a in items) / rt.SAMPLE_RATE:8.1f} s")
+            if writer is not None:
+                raw, final, tiled = writer.close(MIN_PCM_SECONDS)
+                pcm_info[f"{split}_{kind}"] = {"seconds": round(raw, 2), "pcm_seconds": round(final, 2), "tiled": tiled}
+                if tiled:
+                    print(f"note: {split} {kind} is {raw:.1f} s; repeated to {final:.1f} s because dump_features reads 20 s windows")
+            if kind in mix_items:
+                mix_items[kind][split] = items
+            stats[kind][split] = {"files": files, "seconds": samples / rt.SAMPLE_RATE}
+            if files:
+                seconds = samples / rt.SAMPLE_RATE
+                print(f"{split:5s} {kind:8s} {files:6d} files  {seconds:10.1f} s  ({seconds / 3600:.2f} h)")
 
     for kind in ("speech", "noise"):
         for split in ("train", "val") if args.val_ratio > 0 else ("train",):
-            if not loaded[kind][split]:
+            if not stats[kind][split]["files"]:
                 sys.exit(f"the {split} split has no {kind} files. Add files or change the ratios.")
 
     with (out / "manifest.csv").open("w", newline="") as handle:
@@ -257,27 +324,17 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(manifest_rows)
 
-    pcm_dir = out / "pcm"
-    pcm_info = {}
     for split in ("train", "val"):
-        if not loaded["speech"][split]:
+        if not stats["speech"][split]["files"]:
             continue
-        for kind in ("speech", "noise"):
-            raw, final, tiled = write_pcm([a for _, _, a in loaded[kind][split]], pcm_dir / f"{split}_{kind}.pcm", MIN_PCM_SECONDS)
-            pcm_info[f"{split}_{kind}"] = {"seconds": round(raw, 2), "pcm_seconds": round(final, 2), "tiled": tiled}
-            if tiled:
-                print(f"note: {split} {kind} is {raw:.1f} s; repeated to {final:.1f} s because dump_features reads 20 s windows")
-        fg_items = loaded.get("fg_noise", {}).get(split) or []
         fg_path = pcm_dir / f"{split}_fg_noise.pcm"
-        if fg_items:
-            write_pcm([a for _, _, a in fg_items], fg_path, MIN_PCM_SECONDS)
-        else:
+        if not fg_path.is_file():
             shutil.copy2(pcm_dir / f"{split}_noise.pcm", fg_path)
 
     mix_counts = {}
     for offset, split in enumerate(("val", "test")):
-        if loaded["speech"][split] and loaded["noise"][split]:
-            mix_counts[split] = build_mixes(out / split, loaded["speech"][split], loaded["noise"][split], args.mix_snrs, args.seed + 10 + offset)
+        if mix_items["speech"][split] and mix_items["noise"][split]:
+            mix_counts[split] = build_mixes(out / split, mix_items["speech"][split], mix_items["noise"][split], args.mix_snrs, args.seed + 10 + offset)
             print(f"{split}: {mix_counts[split]} clean/noisy pairs in {out / split / 'mixes'}")
 
     features = {}
@@ -285,7 +342,7 @@ def main() -> None:
         feat_dir = out / "features"
         feat_dir.mkdir(exist_ok=True)
         plan = [("train", args.train_sequences)]
-        if args.val_sequences > 0 and loaded["speech"]["val"]:
+        if args.val_sequences > 0 and stats["speech"]["val"]["files"]:
             plan.append(("val", args.val_sequences))
         for split, count in plan:
             path = feat_dir / f"{split}.f32"
@@ -298,8 +355,8 @@ def main() -> None:
     summary = {
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "args": {k: (str(v) if isinstance(v, Path) else [str(x) for x in v] if isinstance(v, list) and v and isinstance(v[0], Path) else v) for k, v in vars(args).items()},
-        "counts": {kind: {split: len(loaded[kind][split]) for split in SPLITS} for kind in loaded},
-        "seconds": {kind: {split: round(sum(len(a) for _, _, a in loaded[kind][split]) / rt.SAMPLE_RATE, 2) for split in SPLITS} for kind in loaded},
+        "counts": {kind: {split: int(stats[kind][split]["files"]) for split in SPLITS} for kind in stats},
+        "seconds": {kind: {split: round(stats[kind][split]["seconds"], 2) for split in SPLITS} for kind in stats},
         "pcm": pcm_info,
         "mixes": mix_counts,
         "features": features,

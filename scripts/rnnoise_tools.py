@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +93,13 @@ def probe_sample_rate(path: Path) -> int:
 
 def load_audio(path: Path, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Decode any ffmpeg-readable file to mono float in [-1, 1] at `sample_rate`."""
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path)) as handle:
+                if (handle.getnchannels(), handle.getsampwidth(), handle.getframerate()) == (1, 2, sample_rate):
+                    return np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+        except (wave.Error, EOFError):
+            pass
     result = subprocess.run(
         [
             "ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sample_rate),
