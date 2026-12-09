@@ -258,12 +258,17 @@ def generate_run(out_dir: Path, rows: list[dict], keeper: SampleKeeper, seconds:
             f"First {min(seconds, len(noisy) / SAMPLE_RATE):.1f} s of the file. Scores use the full file."))
     per_file = per_file_metrics(rows)
     if per_file:
-        figures.append(hr.figure("Per-file metrics, noisy input vs denoised", per_file))
+        figures.append(hr.figure(
+            "Per-file metrics, noisy input vs denoised", per_file,
+            "One panel per metric, one pair of bars per file: red is the noisy input, green is the denoised output. "
+            "Higher is better, so green above red means the model helped that file; green below red means it made it worse."))
     else:
         skipped.append("Per-file metrics need --clean-dir and --metrics.")
     per_snr = by_snr(rows)
     if per_snr:
-        figures.append(hr.figure("Metrics by input SNR", per_snr, "Mean per input SNR, error bar = standard deviation across files."))
+        figures.append(hr.figure("Metrics by input SNR", per_snr, "SNR is how noisy the input was: low means very noisy, high means fairly clean. "
+            "Each point is the average of the files at that level (n = number of files), the line is the spread across them. "
+            "Higher is better; the green line should sit above the red one, usually by most at the lowest SNR."))
     else:
         skipped.append("Metrics by SNR need metric scores and file names that contain snr<dB>, as the test pairs from build_dataset.py do.")
     figures += [hr.paragraph(f"Plot skipped: {text}", note=True) for text in skipped]
