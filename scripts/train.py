@@ -15,11 +15,14 @@ import csv
 import json
 import math
 import os
+import platform
+import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -74,6 +77,10 @@ def parse_args() -> argparse.Namespace:
                      help="metric that ranks checkpoints (auto: pesq if requested, else val_loss, else train_loss)")
     val.add_argument("--top-n", type=int, default=3, help="keep the N best checkpoints by --select-metric")
     val.add_argument("--save-every", type=int, default=0, help="also keep every N-th epoch checkpoint (0 = off)")
+    val.add_argument("--last-n", type=int, default=1,
+                     help="keep the N most recent epochs in checkpoints/last_n/ (with optimizer state, usable by --resume); "
+                          "last.pth is always the newest. 1 = last.pth only (default)")
+    val.add_argument("--no-plots", action="store_true", help="skip the analysis plots and report written at the end of training")
     val.add_argument("--resume", type=Path, help="continue from <run>/checkpoints/last.pth")
     val.add_argument("--rnnoise-dir", type=Path, default=rt.default_rnnoise_dir())
     return p.parse_args()
@@ -124,6 +131,8 @@ def resolve_args(args: argparse.Namespace) -> None:
             sys.exit(f"--init checkpoint not found: {args.init_path}")
     if args.top_n < 1:
         sys.exit("--top-n must be at least 1")
+    if args.last_n < 1:
+        sys.exit("--last-n must be at least 1")
 
 
 def resolve_devices(args: argparse.Namespace) -> list[str]:
@@ -152,6 +161,193 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+# ------------------------------------------------------- run parameters (printed before kickoff)
+
+
+def short_git(path: Path, pathspec: list[str] | None = None, dirty: bool = True) -> str:
+    def run(*cmd: str):
+        return subprocess.run(["git", "-C", str(path), *cmd], capture_output=True, text=True, timeout=10)
+
+    try:
+        head = run("rev-parse", "--short=12", "HEAD")
+        if head.returncode != 0:
+            return "unknown (not a git checkout)"
+        text = head.stdout.strip()
+        if dirty and run("status", "--porcelain", "--", *(pathspec or [])).stdout.strip():
+            text += " (+ local changes)"
+        return text
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def environment_info(args: argparse.Namespace, devices: list[str]) -> dict:
+    import torch
+
+    gpus = []
+    for device in devices:
+        if device.startswith("cuda"):
+            props = torch.cuda.get_device_properties(int(device.split(":")[1]))
+            gpus.append(f"{device}: {props.name}, {props.total_memory / 2 ** 30:.0f} GiB")
+        else:
+            gpus.append(device)
+    project = Path(__file__).resolve().parent.parent
+    return {
+        "started": datetime.now().isoformat(timespec="seconds"),
+        "host": socket.gethostname(),
+        "working_directory": os.getcwd(),
+        "command": shlex.join([sys.executable, *sys.argv]),
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "cuda_runtime": torch.version.cuda or "none",
+        "devices": gpus,
+        "project_commit": short_git(project, ["scripts", "requirements.txt"]),
+        "rnnoise_commit": short_git(args.rnnoise_dir, dirty=False),
+    }
+
+
+def run_plan(args: argparse.Namespace, world: int) -> dict:
+    """Numbers derived from the arguments and the data files, without starting training."""
+
+    def sequences(path) -> int:
+        if path is None or not Path(path).is_file():
+            return 0
+        return (Path(path).stat().st_size // 4) // args.sequence_length // FEATURE_DIM
+
+    train = sequences(args.train_features)
+    steps = (train // world) // args.batch_size
+    total_steps = steps * args.epochs
+    init_kwargs: dict = {}
+    init_error = ""
+    if args.init_path is not None:
+        try:
+            init_kwargs = dict(rt.torch_load(args.init_path).get("model_kwargs", {}))
+        except Exception as error:  # reported in the banner; the worker will fail with the same error
+            init_error = repr(error)
+    val_pairs = 0
+    if args.metrics and args.val_mixes is not None:
+        with Path(args.val_mixes).open() as handle:
+            val_pairs = sum(1 for _ in csv.DictReader(handle))
+        if args.val_max_files > 0:
+            val_pairs = min(val_pairs, args.val_max_files)
+    dataset_summary = None
+    if args.dataset is not None and (args.dataset / "dataset.json").is_file():
+        dataset_summary = json.loads((args.dataset / "dataset.json").read_text()).get("counts")
+    seconds_per_sequence = args.sequence_length / 100
+    return {
+        "world_size": world,
+        "train_sequences": train,
+        "val_sequences": sequences(args.val_features),
+        "val_pairs": val_pairs,
+        "sequence_seconds": seconds_per_sequence,
+        "train_hours": train * seconds_per_sequence / 3600,
+        "sequences_per_step": args.batch_size * world,
+        "steps_per_epoch": steps,
+        "sequences_left_out_per_epoch": train - steps * args.batch_size * world,
+        "total_steps": total_steps,
+        "final_learning_rate": args.lr / (1 + args.lr_decay * total_steps),
+        "cond_size": args.cond_size or init_kwargs.get("cond_size", 128),
+        "gru_size": args.gru_size or init_kwargs.get("gru_size", 384),
+        "init_error": init_error,
+        "baseline_epoch_0": bool(
+            args.resume is None and not args.no_baseline and (args.metrics or args.val_features is not None) and args.init_path is not None
+        ),
+        "dataset_summary": dataset_summary,
+    }
+
+
+def describe_run(args: argparse.Namespace, devices: list[str], env: dict, plan: dict) -> str:
+    """Every training parameter in one block, so a run can be checked before it consumes GPU hours."""
+    shown: set[str] = {"metrics", "init_path", "cond_size", "gru_size"}
+
+    def a(label: str, key: str, note: str = "") -> tuple[str, str]:
+        shown.add(key)
+        value = getattr(args, key)
+        if isinstance(value, bool):
+            text = "yes" if value else "no"
+        elif value is None or value == "":
+            text = "-"
+        else:
+            text = str(value)
+        return label, f"{text}  {note}".rstrip()
+
+    higher = "lower" if args.select_metric in LOSS_METRICS else "higher"
+    sections = [
+        ("run", [
+            ("started", env["started"]), ("host", env["host"]), ("command", env["command"]),
+            ("directory", env["working_directory"]), a("output folder", "output"), a("resume from", "resume"),
+        ]),
+        ("software", [
+            ("python", env["python"]), ("torch", f"{env['torch']} (CUDA {env['cuda_runtime']})"),
+            ("project commit", env["project_commit"]), ("rnnoise commit", env["rnnoise_commit"]), a("rnnoise folder", "rnnoise_dir"),
+        ]),
+        ("data", [
+            a("dataset", "dataset"),
+            a("train features", "train_features",
+              f"({plan['train_sequences']} sequences of {plan['sequence_seconds']:.0f} s = {plan['train_hours']:.2f} h per pass)"),
+            a("val features", "val_features", f"({plan['val_sequences']} sequences, for val_loss)"),
+            a("val mixes", "val_mixes", f"({plan['val_pairs']} clean/noisy pairs scored)" if args.metrics else ""),
+            a("sequence length", "sequence_length", f"frames ({plan['sequence_seconds']:.0f} s)"),
+            ("file split", json.dumps(plan["dataset_summary"]) if plan["dataset_summary"] else "-"),
+        ]),
+        ("model", [
+            a("init", "init", f"-> {args.init_path}" if args.init_path is not None else "(random weights)"),
+            ("cond size", f"{plan['cond_size']}" + ("  (from --init, else 128)" if args.cond_size is None else "")),
+            ("gru size", f"{plan['gru_size']}" + ("  (from --init, else 384)" if args.gru_size is None else "")),
+            a("sparsity", "sparsity"),
+        ]),
+        ("optimisation", [
+            a("epochs", "epochs"), a("batch size", "batch_size", "per device"),
+            a("learning rate", "lr", f"(about {plan['final_learning_rate']:.2e} at the last step)"),
+            a("lr decay", "lr_decay", "per step"), a("gamma", "gamma"), a("seed", "seed"),
+        ]),
+        ("plan", [
+            ("devices", ", ".join(env["devices"])),
+            ("per step", f"{plan['sequences_per_step']} sequences ({args.batch_size} x {plan['world_size']} device(s))"),
+            ("steps per epoch", str(plan["steps_per_epoch"])),
+            ("total steps", f"{plan['total_steps']} ({args.epochs} epochs)"),
+            ("left out per epoch", f"{plan['sequences_left_out_per_epoch']} sequences (incomplete last batch is dropped)"),
+            ("epoch 0 baseline", "yes, the --init model is validated before training" if plan["baseline_epoch_0"] else "no"),
+        ]),
+        ("hardware", [a("gpus", "gpus"), a("data workers", "num_workers", "per device"), a("cpu procs", "cpu_procs")]),
+        ("validation", [
+            a("val metrics", "val_metrics", f"-> {', '.join(args.metrics) or 'none (val_loss only)'}"),
+            a("validate every", "val_every", "epoch(s), and always on the last"),
+            a("val max files", "val_max_files", "(0 = all)"), a("save val audio", "save_val_audio"),
+            a("skip baseline", "no_baseline"), a("dnsmos model", "dnsmos_onnx"),
+        ]),
+        ("checkpoints", [
+            a("select metric", "select_metric", f"({higher} is better)"),
+            a("top-n", "top_n", f"best epochs by {args.select_metric} -> checkpoints/epoch_XXX.pth, best.pth = rank 1"),
+            a("last-n", "last_n",
+              "most recent epochs -> checkpoints/last_n/epoch_XXX.pth, last.pth = newest" if args.last_n > 1 else "(last.pth only)"),
+            a("save every", "save_every", "(0 = off)"),
+            ("analysis plots", "off (--no-plots)" if args.no_plots else "on: plots and report.md in <output>/analysis at the end"),
+        ]),
+    ]
+    shown.add("no_plots")
+    rest = [(k.replace("_", " "), str(v)) for k, v in sorted(vars(args).items()) if k not in shown]
+    if rest:
+        sections.append(("other", rest))
+    warnings = []
+    if plan["steps_per_epoch"] == 0:
+        warnings.append(f"{plan['train_sequences']} training sequences cannot fill one batch of {args.batch_size} x {plan['world_size']} device(s). "
+                        "Lower --batch-size or build more sequences. Training will stop.")
+    if plan["init_error"]:
+        warnings.append(f"the --init checkpoint could not be read: {plan['init_error']}")
+    if args.val_features is None and not args.metrics:
+        warnings.append("no validation data: checkpoints are ranked by train_loss, which cannot show overfitting.")
+    width = 22
+    lines = ["=" * 30 + " training run " + "=" * 30]
+    for title, rows in sections:
+        lines.append(f"[{title}]")
+        lines.extend(f"  {label:<{width}} {value}" for label, value in rows)
+    if warnings:
+        lines.append("[warnings]")
+        lines.extend(f"  ! {text}" for text in warnings)
+    lines.append("=" * 74)
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ training
@@ -345,6 +541,43 @@ class CheckpointKeeper:
         return self.dir.parent / "top_n.csv"
 
 
+class LastNKeeper:
+    """Keeps the N most recent epoch checkpoints in <checkpoints>/last_n/, whatever their score."""
+
+    def __init__(self, checkpoint_dir: Path, last_n: int) -> None:
+        self.dir = checkpoint_dir / "last_n"
+        self.last_n = last_n
+
+    def path(self, epoch: int) -> Path:
+        return self.dir / f"epoch_{epoch:03d}.pth"
+
+    def epochs(self) -> list[int]:
+        found = []
+        for path in self.dir.glob("epoch_*.pth") if self.dir.is_dir() else []:
+            try:
+                found.append(int(path.stem.split("_")[1]))
+            except (IndexError, ValueError):
+                continue
+        return sorted(found)
+
+    def discard_from(self, epoch: int) -> None:
+        """Remove files of epochs that a resumed run is about to train again."""
+        for old in self.epochs():
+            if old >= epoch:
+                self.path(old).unlink(missing_ok=True)
+
+    def record(self, epoch: int, source: Path) -> None:
+        if self.last_n <= 1:
+            return
+        self.dir.mkdir(parents=True, exist_ok=True)
+        target = self.path(epoch)
+        partial = target.with_suffix(".tmp")
+        shutil.copy2(source, partial)
+        os.replace(partial, target)
+        for old in self.epochs()[: -self.last_n]:
+            self.path(old).unlink(missing_ok=True)
+
+
 def fmt(value) -> str:
     if isinstance(value, float):
         return "" if not math.isfinite(value) else f"{value:.6f}"
@@ -440,10 +673,13 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
         if main_rank:
             print(f"resumed from {args.resume} at epoch {start_epoch}")
 
-    validator = keeper = log = val_log = None
+    validator = keeper = last_keeper = log = val_log = None
     if main_rank:
         validator = Validator(args, device)
         keeper = CheckpointKeeper(args, resume_state.get("keeper") if resume_state else None)
+        last_keeper = LastNKeeper(keeper.dir, args.last_n)
+        if resume_state is not None:
+            last_keeper.discard_from(start_epoch)
         metric_cols = validator.metric_columns + (["si_sdri"] if "si_sdr" in args.metrics else [])
         log = CsvLog(args.output / "train_log.csv",
                      ["epoch", "lr", "train_loss", "train_gain_loss", "train_vad_loss", "val_loss", "val_gain_loss", "val_vad_loss"]
@@ -455,7 +691,7 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
         steps = len(loader)
         print(f"devices: {', '.join(devices)} | train sequences: {len(dataset)} | "
               f"batch {args.batch_size} per device, {args.batch_size * world} per step | {steps} steps per epoch")
-        print(f"select metric: {args.select_metric} ({'lower' if args.select_metric in LOSS_METRICS else 'higher'} is better), top-{args.top_n}")
+        print(f"select metric: {args.select_metric} ({'lower' if args.select_metric in LOSS_METRICS else 'higher'} is better), top-{args.top_n}, last-{args.last_n}")
         print(f"checkpoints: {keeper.dir}")
 
     def validate(epoch: int, train_stats: dict, epoch_seconds: float, force: bool) -> None:
@@ -529,6 +765,7 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
             last.update({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
                          "keeper": {"entries": keeper.entries}})
             torch.save(last, keeper.dir / "last.pth")
+            last_keeper.record(epoch, keeper.dir / "last.pth")
         if world > 1:
             dist.barrier()
 
@@ -536,9 +773,21 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
         print(f"\ndone. run folder: {args.output}")
         print(f"  best checkpoint: {keeper.dir / 'best.pth'}")
         print(f"  ranking:         {keeper.out_csv}")
+        if args.last_n > 1:
+            print(f"  last {args.last_n} epochs:   {last_keeper.dir}")
         print(f"  per-epoch log:   {args.output / 'train_log.csv'}")
+        print(f"  run parameters:  {args.output / 'run_params.txt'}")
         if args.metrics:
             print(f"  per-file scores: {args.output / 'val_metrics_per_file.csv'}")
+        if not args.no_plots:
+            try:
+                import plot_run
+
+                print(f"  analysis:        {plot_run.generate(args.output)}")
+            except ImportError as error:
+                print(f"  analysis plots skipped ({error}). To enable: python3 -m pip install matplotlib")
+            except Exception as error:  # plots must never turn a finished run into a failure
+                print(f"  analysis plots failed: {error!r}. Retry with: python3 scripts/plot_run.py {args.output}")
     if world > 1:
         dist.destroy_process_group()
 
@@ -553,10 +802,16 @@ def main() -> None:
     devices = resolve_devices(args)
     config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     config["devices"] = devices
-    if args.dataset is not None and (args.dataset / "dataset.json").is_file():
-        config["dataset_summary"] = json.loads((args.dataset / "dataset.json").read_text()).get("counts")
-        print("dataset split (files):", json.dumps(config["dataset_summary"]))
+    env = environment_info(args, devices)
+    plan = run_plan(args, len(devices))
+    config["dataset_summary"] = plan["dataset_summary"]
+    config["environment"] = env
+    config["plan"] = plan
+    banner = describe_run(args, devices, env, plan)
+    print(banner, flush=True)
     (args.output / "config.json").write_text(json.dumps(config, indent=2, default=str) + "\n")
+    with (args.output / "run_params.txt").open("a" if args.resume is not None else "w") as handle:
+        handle.write(banner + "\n")
     port = free_port()
     if len(devices) > 1:
         import torch.multiprocessing as mp
