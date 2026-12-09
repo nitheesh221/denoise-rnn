@@ -436,6 +436,33 @@ def fmt(value) -> str:
     return f"{value:.4f}" if finite(value) else "-"
 
 
+CAPTIONS = {
+    "Loss: train vs validation": (
+        "Left: loss on the training data (blue) and on the held-out validation data (orange). Lower is better. "
+        "The star is the epoch with the lowest validation loss, and the shaded band is the gap between the two lines. "
+        "Healthy: both fall together. If blue keeps falling while orange flattens or rises, the model is starting to memorise the training data. "
+        "Right: the same loss split into its two parts, gain (how well the noise is removed, solid) and VAD (speech or not, dashed)."),
+    "Validation metrics per epoch": (
+        "Quality scores on the validation files after each epoch. Higher is better. "
+        "Red dashed line: the noisy input, so the blue line should end well above it. "
+        "Gray dashed line: the starting model (epoch 0); the blue line should end above it too. "
+        "Green dotted line: the epoch of the best checkpoint. A flat blue line means more epochs are not helping."),
+    "Learning rate and time per epoch": (
+        "Left: the learning rate, the size of each training step, at the end of every epoch. "
+        "It should follow the schedule you chose, usually falling over time. "
+        "Right: seconds each epoch took, training (blue) plus validation (orange). Sudden jumps point to a slow disk or a busy machine."),
+    "Metrics by input SNR": (
+        "SNR is how noisy the input was: low means very noisy, high means fairly clean. "
+        "Each group of bars is the average score of the validation files at that noise level. Higher is better. "
+        "Red is the noisy input, gray the starting model (epoch 0), green the best epoch, blue the last epoch. "
+        "Training worked if the green bars are above red and gray at every level. If it only helps on clean input, the model is weak on the noisy cases that matter most."),
+    "Per-file change": (
+        "How much each validation file changed, in the main score. Green bars improved, red bars got worse, and zero means no change. "
+        "Files are sorted with the worst at the top, and it compares the best epoch with the starting model (epoch 0), or with the noisy input if there is no epoch 0. "
+        "Mostly green is good. A few red bars show which files to listen to first."),
+}
+
+
 def report_html(run: Run, plots: list[tuple[str, str]], failures: list[str]) -> str:
     config, env = run.config, run.config.get("environment", {})
     plan = config.get("plan") or {}
@@ -486,7 +513,7 @@ def report_html(run: Run, plots: list[tuple[str, str]], failures: list[str]) -> 
         "Findings", hr.paragraph("These are automatic hints from the logs. Check them against the plots before acting on them.", note=True),
         hr.findings(diagnose(run))))
 
-    figures = [hr.figure(title, uri) for title, uri in plots]
+    figures = [hr.figure(title, uri, CAPTIONS.get(title, "")) for title, uri in plots]
     figures += [hr.paragraph(f"Plot skipped: {text}", note=True) for text in failures]
     sections.append(hr.section("Plots", *figures))
     return hr.page(f"Training analysis: {run.folder.name}", subtitle, sections)
