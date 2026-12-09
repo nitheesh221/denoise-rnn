@@ -80,7 +80,7 @@ def parse_args() -> argparse.Namespace:
     val.add_argument("--last-n", type=int, default=1,
                      help="keep the N most recent epochs in checkpoints/last_n/ (with optimizer state, usable by --resume); "
                           "last.pth is always the newest. 1 = last.pth only (default)")
-    val.add_argument("--no-plots", action="store_true", help="skip the analysis plots and report written at the end of training")
+    val.add_argument("--no-plots", action="store_true", help="skip train_report.html (analysis plots and report) written at the end of training")
     val.add_argument("--resume", type=Path, help="continue from <run>/checkpoints/last.pth")
     val.add_argument("--rnnoise-dir", type=Path, default=rt.default_rnnoise_dir())
     return p.parse_args()
@@ -323,7 +323,7 @@ def describe_run(args: argparse.Namespace, devices: list[str], env: dict, plan: 
             a("last-n", "last_n",
               "most recent epochs -> checkpoints/last_n/epoch_XXX.pth, last.pth = newest" if args.last_n > 1 else "(last.pth only)"),
             a("save every", "save_every", "(0 = off)"),
-            ("analysis plots", "off (--no-plots)" if args.no_plots else "on: plots and report.md in <output>/analysis at the end"),
+            ("analysis plots", "off (--no-plots)" if args.no_plots else "on: <output>/analysis/train_report.html at the end"),
         ]),
     ]
     shown.add("no_plots")

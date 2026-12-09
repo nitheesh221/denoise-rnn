@@ -3,9 +3,10 @@
 
     python3 scripts/plot_run.py runs/online_v1_ft
 
-Reads <run>/train_log.csv, top_n.csv, val_metrics_per_file.csv and config.json, and writes
-<run>/analysis/*.png and <run>/analysis/report.md. It only reads the run folder, so it is safe to run
-while training is still going. train.py calls it automatically at the end (disable with --no-plots).
+Reads <run>/train_log.csv, top_n.csv, val_metrics_per_file.csv and config.json, and writes one file,
+<run>/analysis/train_report.html, with every plot embedded (no .png files). It only reads the run folder,
+so it is safe to run while training is still going. train.py calls it automatically at the end
+(disable with --no-plots).
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import csv
 import json
 import math
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import matplotlib
@@ -23,6 +23,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import html_report as hr  # noqa: E402
 
 LOWER_IS_BETTER = {"train_loss", "val_loss"}
 METRIC_ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr", "dnsmos_sig", "dnsmos_bak", "dnsmos_ovrl"]
@@ -32,7 +35,7 @@ METRIC_LABELS = {
     "train_loss": "train loss", "val_loss": "validation loss",
 }
 BASELINE_COLOR, BEST_COLOR, NOISY_COLOR, TRAIN_COLOR, VAL_COLOR = "tab:gray", "tab:green", "tab:red", "tab:blue", "tab:orange"
-DPI = 130
+DPI = 110
 
 
 def num(value) -> float:
@@ -145,7 +148,7 @@ def style(ax, title: str, ylabel: str) -> None:
 # ------------------------------------------------------------------ plots
 
 
-def plot_loss(run: Run, path: Path) -> None:
+def plot_loss(run: Run) -> str:
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
     ax = axes[0]
     tx, ty = run.series("train_loss", min_epoch=1)
@@ -184,11 +187,10 @@ def plot_loss(run: Run, path: Path) -> None:
     lines2 = ax2.get_legend_handles_labels()
     ax.legend(lines[0] + lines2[0], lines[1] + lines2[1], fontsize=8)
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
-    plt.close(fig)
+    return hr.fig_to_uri(fig, DPI)
 
 
-def plot_metrics(run: Run, path: Path) -> None:
+def plot_metrics(run: Run) -> str:
     names = run.metrics + (["si_sdri"] if run.has_sdri else [])
     columns = min(3, len(names))
     rows = math.ceil(len(names) / columns)
@@ -208,11 +210,10 @@ def plot_metrics(run: Run, path: Path) -> None:
         ax.axis("off")
     fig.suptitle("Validation metrics per epoch (higher is better)", fontsize=12)
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
-    plt.close(fig)
+    return hr.fig_to_uri(fig, DPI)
 
 
-def plot_lr_time(run: Run, path: Path) -> None:
+def plot_lr_time(run: Run) -> str:
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
     xs, ys = run.series("lr", min_epoch=1)
     axes[0].plot(xs, ys, marker="o", markersize=3, color=TRAIN_COLOR)
@@ -225,17 +226,16 @@ def plot_lr_time(run: Run, path: Path) -> None:
     style(axes[1], "Seconds per epoch", "seconds")
     axes[1].legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
-    plt.close(fig)
+    return hr.fig_to_uri(fig, DPI)
 
 
 def snr_of(row: dict) -> float:
     return num(row.get("snr_db"))
 
 
-def plot_by_snr(run: Run, path: Path) -> bool:
+def plot_by_snr(run: Run) -> str | None:
     if not run.files_by_epoch or not run.metrics:
-        return False
+        return None
     compare = run.compare_epoch()
     columns_epochs = []
     if 0 in run.files_by_epoch:
@@ -249,7 +249,7 @@ def plot_by_snr(run: Run, path: Path) -> bool:
     reference = run.files_by_epoch[compare if compare is not None else last]
     snrs = sorted({snr_of(r) for r in reference.values() if finite(snr_of(r))})
     if not snrs:
-        return False
+        return None
     names = run.metrics[:4]
     columns = min(2, len(names))
     rows = math.ceil(len(names) / columns)
@@ -271,9 +271,7 @@ def plot_by_snr(run: Run, path: Path) -> bool:
     for ax in list(axes.flat)[len(names):]:
         ax.axis("off")
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
-    plt.close(fig)
-    return True
+    return hr.fig_to_uri(fig, DPI)
 
 
 def file_deltas(run: Run, metric: str) -> tuple[list[tuple[str, float, float]], str]:
@@ -293,13 +291,13 @@ def file_deltas(run: Run, metric: str) -> tuple[list[tuple[str, float, float]], 
     return out, f"{label} vs {reference}"
 
 
-def plot_per_file(run: Run, path: Path) -> bool:
+def plot_per_file(run: Run) -> str | None:
     metric = run.primary_metric()
     if metric is None:
-        return False
+        return None
     deltas, description = file_deltas(run, metric)
     if not deltas:
-        return False
+        return None
     deltas.sort(key=lambda item: item[2])
     shown = deltas if len(deltas) <= 40 else deltas[:20] + deltas[-20:]
     fig, ax = plt.subplots(figsize=(9, max(3.5, 0.28 * len(shown) + 1.5)))
@@ -312,9 +310,7 @@ def plot_per_file(run: Run, path: Path) -> bool:
     ax.set_title(f"Per-file change, {description}" + ("  (20 worst and 20 best of %d)" % len(deltas) if len(deltas) > 40 else ""), fontsize=10)
     ax.grid(alpha=0.3, axis="x")
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
-    plt.close(fig)
-    return True
+    return hr.fig_to_uri(fig, DPI)
 
 
 # ------------------------------------------------------------------ diagnosis
@@ -435,22 +431,15 @@ def diagnose(run: Run) -> list[tuple[str, str]]:
 # ------------------------------------------------------------------ report
 
 
-def table(rows: list[list[str]], header: list[str]) -> list[str]:
-    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
-    lines.extend("| " + " | ".join(row) + " |" for row in rows)
-    return lines
-
-
 def fmt(value) -> str:
     value = num(value) if not isinstance(value, float) else value
     return f"{value:.4f}" if finite(value) else "-"
 
 
-def report_lines(run: Run, plots: list[tuple[str, str]], failures: list[str]) -> list[str]:
+def report_html(run: Run, plots: list[tuple[str, str]], failures: list[str]) -> str:
     config, env = run.config, run.config.get("environment", {})
-    lines = [f"# Training analysis: {run.folder.name}", "",
-             f"Generated {datetime.now().isoformat(timespec='seconds')} from `{run.folder}`. "
-             f"Epochs logged: {len(run.rows)} (last: {run.last_epoch}).", ""]
+    plan = config.get("plan") or {}
+    subtitle = f"Run folder {run.folder}. Epochs logged: {len(run.rows)} (last: {run.last_epoch})."
 
     settings = [("dataset", config.get("dataset")), ("init", config.get("init")), ("epochs", config.get("epochs")),
                 ("batch size per device", config.get("batch_size")), ("devices", ", ".join(config.get("devices", [])) or None),
@@ -458,15 +447,15 @@ def report_lines(run: Run, plots: list[tuple[str, str]], failures: list[str]) ->
                 ("sparsity", config.get("sparsity")), ("sequence length", config.get("sequence_length")), ("seed", config.get("seed")),
                 ("validation metrics", config.get("val_metrics")), ("select metric", run.select),
                 ("top-n / last-n", f"{config.get('top_n')} / {config.get('last_n', 1)}"),
-                ("train sequences", (config.get("plan") or {}).get("train_sequences")),
-                ("steps per epoch / total", f"{(config.get('plan') or {}).get('steps_per_epoch')} / {(config.get('plan') or {}).get('total_steps')}"
-                 if config.get("plan") else None),
-                ("project commit", env.get("project_commit")), ("command", f"`{env['command']}`" if env.get("command") else None)]
-    lines += ["## Run settings", ""]
-    lines += table([[k, str(v).replace("|", "\\|")] for k, v in settings if v not in (None, "None / 1", "None")], ["setting", "value"])
-    lines += ["", "The full parameter block printed before training is in `run_params.txt`.", ""]
+                ("train sequences", plan.get("train_sequences")),
+                ("steps per epoch / total", f"{plan.get('steps_per_epoch')} / {plan.get('total_steps')}" if plan else None),
+                ("project commit", env.get("project_commit")),
+                ("command", hr.code(env["command"]) if env.get("command") else None)]
+    settings_rows = [[k, v] for k, v in settings if v not in (None, "None / 1", "None")]
+    sections = [hr.section(
+        "Run settings", hr.table(["setting", "value"], settings_rows),
+        hr.paragraph("The full parameter block printed before training is in run_params.txt in the run folder.", note=True))]
 
-    lines += ["## Result", ""]
     result_rows = []
     for label, epoch in [("epoch 0 (--init model)", 0 if 0 in run.rows else None), ("best checkpoint (rank 1)", run.best_epoch), ("last epoch", run.last_epoch)]:
         if epoch is None or epoch not in run.rows:
@@ -474,32 +463,33 @@ def report_lines(run: Run, plots: list[tuple[str, str]], failures: list[str]) ->
         row = run.rows[epoch]
         result_rows.append([label, str(epoch), fmt(row.get("score")), fmt(row.get("train_loss")), fmt(row.get("val_loss"))]
                            + [fmt(row.get(m)) for m in run.metrics])
-    lines += table(result_rows, ["", "epoch", f"score ({run.select})", "train loss", "val loss"] + [METRIC_LABELS.get(m, m) for m in run.metrics])
     noisy = [f"{METRIC_LABELS.get(m, m)} {fmt(run.noisy_level(m))}" for m in run.metrics]
+    result_parts = [hr.table(["", "epoch", f"score ({run.select})", "train loss", "val loss"] + [METRIC_LABELS.get(m, m) for m in run.metrics], result_rows)]
     if noisy:
-        lines += ["", "Noisy input on the same validation pairs: " + ", ".join(noisy) + "."]
+        result_parts.append(hr.paragraph("Noisy input on the same validation pairs: " + ", ".join(noisy) + ".", note=True))
+    sections.append(hr.section("Result", *result_parts))
 
-    lines += ["", "## Checkpoints kept", ""]
+    kept: list[str] = []
     if run.top:
-        lines += table([[r.get("rank", ""), r.get("epoch", ""), fmt(r.get("score")), f"`{r.get('checkpoint', '')}`"] for r in run.top],
-                       ["top-n rank", "epoch", run.select, "file"])
+        kept.append(hr.table(["top-n rank", "epoch", run.select, "file"],
+                             [[r.get("rank", ""), r.get("epoch", ""), fmt(r.get("score")), hr.code(r.get("checkpoint", ""))] for r in run.top]))
     else:
-        lines.append("`top_n.csv` not found.")
+        kept.append(hr.paragraph("top_n.csv not found.", note=True))
     last_dir = run.folder / "checkpoints" / "last_n"
     last_files = sorted(last_dir.glob("epoch_*.pth")) if last_dir.is_dir() else []
-    lines += ["", "Last-n (most recent epochs, with optimizer state): "
-              + (", ".join(f"`{p.name}`" for p in last_files) if last_files else "only `last.pth` (run with `--last-n N` to keep more).")]
+    kept.append(hr.paragraph(
+        "Last-n (most recent epochs, with optimizer state): "
+        + (", ".join(p.name for p in last_files) if last_files else "only last.pth (run with --last-n N to keep more)."), note=True))
+    sections.append(hr.section("Checkpoints kept", *kept))
 
-    lines += ["", "## Findings", "", "These are automatic hints from the logs. Check them against the plots before acting on them.", ""]
-    marks = {"ok": "[ok]", "warn": "[check]", "info": "[info]"}
-    lines += [f"- {marks[kind]} {text}" for kind, text in diagnose(run)] or ["- nothing to report yet"]
+    sections.append(hr.section(
+        "Findings", hr.paragraph("These are automatic hints from the logs. Check them against the plots before acting on them.", note=True),
+        hr.findings(diagnose(run))))
 
-    lines += ["", "## Plots", ""]
-    for filename, title in plots:
-        lines += [f"### {title}", "", f"![{title}]({filename})", ""]
-    for text in failures:
-        lines.append(f"- plot skipped: {text}")
-    return lines
+    figures = [hr.figure(title, uri) for title, uri in plots]
+    figures += [hr.paragraph(f"Plot skipped: {text}", note=True) for text in failures]
+    sections.append(hr.section("Plots", *figures))
+    return hr.page(f"Training analysis: {run.folder.name}", subtitle, sections)
 
 
 def generate(run_dir: Path | str, out_dir: Path | None = None) -> Path:
@@ -507,26 +497,27 @@ def generate(run_dir: Path | str, out_dir: Path | None = None) -> Path:
     out = out_dir or run.folder / "analysis"
     out.mkdir(parents=True, exist_ok=True)
     jobs = [
-        ("01_loss.png", "Loss: train vs validation", lambda p: plot_loss(run, p) or True, bool(run.series("train_loss", 1)[0].size or run.series("val_loss")[0].size)),
-        ("02_metrics.png", "Validation metrics per epoch", lambda p: plot_metrics(run, p) or True, bool(run.metrics or run.has_sdri)),
-        ("03_lr_time.png", "Learning rate and time per epoch", lambda p: plot_lr_time(run, p) or True, bool(run.series("lr", 1)[0].size)),
-        ("04_by_snr.png", "Metrics by input SNR", lambda p: plot_by_snr(run, p), bool(run.files_by_epoch)),
-        ("05_per_file.png", "Per-file change", lambda p: plot_per_file(run, p), bool(run.files_by_epoch)),
+        ("Loss: train vs validation", plot_loss, bool(run.series("train_loss", 1)[0].size or run.series("val_loss")[0].size)),
+        ("Validation metrics per epoch", plot_metrics, bool(run.metrics or run.has_sdri)),
+        ("Learning rate and time per epoch", plot_lr_time, bool(run.series("lr", 1)[0].size)),
+        ("Metrics by input SNR", plot_by_snr, bool(run.files_by_epoch)),
+        ("Per-file change", plot_per_file, bool(run.files_by_epoch)),
     ]
     plots, failures = [], []
-    for filename, title, draw, available in jobs:
+    for title, draw, available in jobs:
         if not available:
             failures.append(f"{title} (no data in the logs)")
             continue
         try:
-            if draw(out / filename):
-                plots.append((filename, title))
+            uri = draw(run)
+            if uri:
+                plots.append((title, uri))
             else:
                 failures.append(f"{title} (not enough data)")
         except Exception as error:  # one broken figure must not hide the others
             failures.append(f"{title} ({error!r})")
-    report = out / "report.md"
-    report.write_text("\n".join(report_lines(run, plots, failures)) + "\n")
+    report = out / "train_report.html"
+    report.write_text(report_html(run, plots, failures), encoding="utf-8")
     return report
 
 
@@ -540,7 +531,6 @@ def main() -> None:
     except (ValueError, FileNotFoundError) as error:
         sys.exit(str(error))
     print(f"report: {report}")
-    print(f"plots:  {report.parent}")
 
 
 if __name__ == "__main__":
