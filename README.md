@@ -226,6 +226,7 @@ rnnoise_train/                                 project folder (this repository)
     infer.py                                   denoise one file or a folder, write a CSV    (section 12)
     evaluate.py                                score one file triple; --self-test           (section 13)
     plot_run.py                                plots + report.md to analyse a training run  (section 9.8)
+    plot_inference.py                          plots for denoising results, and comparisons (section 12.8)
     rnnoise_tools.py                           helper: audio I/O, export, compile, denoise
     rnnoise_metrics.py                         helper: PESQ, STOI, SI-SDR, fwSegSNR, DNSMOS
     prepare_pcm.py, make_test_mix.py           optional manual utilities (not used by the steps)
@@ -266,6 +267,7 @@ rnnoise_train/                                 project folder (this repository)
 | 4 | `infer.py` | a model + a file or folder | `outputs/<name>/` (denoised wavs, `inference.csv`) |
 | - | `evaluate.py` | one clean, noisy, denoised triple | printed scores, optional JSON |
 | - | `plot_run.py` | a run folder from `train.py` | `runs/<name>/analysis/` (plots and `report.md`) |
+| - | `plot_inference.py` | an `infer.py` output folder, or two of them | `<output>/analysis/` with `--plots`, or a comparison plot with `--compare` (section 12.8) |
 
 Every script prints its full argument list with `python3 scripts/<script>.py --help`.
 
@@ -850,6 +852,9 @@ A `.pth` is exported and compiled once (about 10 s, printed), then cached in `.c
 | `--csv` | no | `<output>/inference.csv` | Where to write the results CSV |
 | `--rnnoise-dir` | no | `./rnnoise` | Upstream checkout |
 | `--cache-dir` | no | `./.cache` | Compiled-model cache |
+| `--plots` | no | off | Write waveform, spectrogram, per-file and per-SNR plots to `<output>/analysis/` (section 12.8). Needs matplotlib |
+| `--plot-max-files` | no | 4 | How many files get a waveform and spectrogram plot |
+| `--plot-seconds` | no | 10 | Seconds of each file shown in the waveform and spectrogram plots |
 
 ### 12.3 Single file or folder
 
@@ -920,6 +925,40 @@ python3 scripts/evaluate.py --clean clean.wav --noisy noisy.wav --enhanced denoi
 | `--compensate-ms` | Drop this many milliseconds from the start of clean and noisy. Keep 0 for `infer.py` outputs |
 | `--json-out` | Also save the scores as JSON |
 | `--self-test` | Check that the metric code works on a synthetic signal |
+
+### 12.8 Plots
+
+Add `--plots` to `infer.py` to write plots next to the outputs, in `<output>/analysis/`:
+
+```bash
+python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
+  --input data/dataset/online_v1/test/mixes/noisy --clean-dir data/dataset/online_v1/test/mixes/clean \
+  --output outputs/test_best --metrics pesq,stoi,si_sdr,fwsegsnr --plots
+```
+
+| File | Needs | What it shows |
+| --- | --- | --- |
+| `waveform_01_<name>.png` ... | nothing (works for your own recordings) | For the first `--plot-max-files` files, the first `--plot-seconds` seconds: noisy input, denoised output, and the removed part (noisy minus denoised) as waveforms, then the spectrograms of the noisy input and the denoised output |
+| `per_file_metrics.png` | `--clean-dir` and `--metrics` | Each metric for every file, noisy input against denoised. Shows where the model helps and where it makes a file worse |
+| `metrics_by_snr.png` | `--clean-dir`, and file names that contain `snr<dB>` | Mean of each metric per input SNR, noisy against denoised, with the spread across files. Test-pair names from section 8 contain the SNR |
+
+Reading the plots:
+- **Waveform:** the denoised output should follow the speech, and the removed part should look like noise. If the removed part has the shape of speech, the model is cutting speech.
+- **Spectrogram:** noise shows as energy in gaps between words. It should be lower in the denoised output, and the speech bands should stay.
+- **Per-file and per-SNR:** the denoised bars should be higher than the noisy ones. Files where the denoised bar is lower are the cases to listen to.
+
+The waveform and spectrogram plots show only the first `--plot-seconds` of each file, to keep the images readable. The scores use the full file.
+
+To compare the pretrained and trained models side by side, run `plot_inference.py` on two output folders that were both made with `--metrics`:
+
+```bash
+python3 scripts/plot_inference.py --compare outputs/test_pretrained outputs/test_best \
+  --labels pretrained trained --out outputs/compare
+```
+
+This writes `outputs/compare/compare_metrics.png`, with the mean of each metric for the noisy input and both runs. Run both models on the same test pairs, or the bars are not comparable.
+
+Plots need matplotlib, which is listed in `requirements.txt`. If it is missing, `infer.py --plots` stops before processing any file and prints the install command.
 
 ---
 
@@ -1044,4 +1083,5 @@ It writes `runs/upstream_ft/checkpoints/rnnoise_<epoch>.pth` every epoch. Those 
 | `pesq` fails to install, or fails with NumPy 2 | `sudo apt-get install python3-dev`, and use the pinned `numpy==1.24.3` |
 | `ffmpeg is not on PATH` | Install ffmpeg (section 3.1) |
 | `analysis plots skipped (No module named 'matplotlib')` | `python3 -m pip install matplotlib==3.9.4`, then `python3 scripts/plot_run.py runs/<name>` |
+| `--plots needs matplotlib` | `python3 -m pip install matplotlib==3.9.4`, then rerun `infer.py` with `--plots` |
 | Scores worse than the noisy input | Check that clean and noisy names match, and that the files come from `test/mixes`, which never enter training |
