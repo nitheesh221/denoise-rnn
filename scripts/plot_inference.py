@@ -81,6 +81,62 @@ def num_text(value: float, digits: int = 3) -> str:
     return f"{value:.{digits}f}" if finite(value) else "-"
 
 
+RANK_METRICS = ["pesq", "si_sdr", "stoi", "fwsegsnr", "dnsmos_ovrl"]
+
+
+class SampleKeeper:
+    """Keeps the audio of the files worth plotting: the worst and best by score change, else the first ones.
+
+    Only a handful of files are held in memory, however large the input folder is. Files are ranked by the
+    change of one metric (denoised minus noisy input), chosen from the first file that has scores.
+    """
+
+    def __init__(self, best: int, worst: int) -> None:
+        self.best_n, self.worst_n = best, worst
+        self.metric: str | None = None
+        self.ranked: list[tuple[float, str, np.ndarray, np.ndarray]] = []
+        self.first: list[tuple[str, np.ndarray, np.ndarray]] = []
+
+    def delta(self, row: dict) -> float | None:
+        candidates = [self.metric] if self.metric else RANK_METRICS
+        for metric in candidates:
+            if finite(row.get(metric)) and finite(row.get(f"{metric}_input")):
+                self.metric = metric
+                return float(row[metric]) - float(row[f"{metric}_input"])
+        return None
+
+    def add(self, name: str, noisy: np.ndarray, enhanced: np.ndarray, row: dict) -> None:
+        if len(self.first) < self.best_n + self.worst_n:
+            self.first.append((name, noisy, enhanced))
+        change = self.delta(row)
+        if change is None:
+            return
+        self.ranked.append((change, name, noisy, enhanced))
+        self.ranked.sort(key=lambda item: item[0])
+        keep_low = self.ranked[: self.worst_n]
+        keep_high = self.ranked[len(self.ranked) - self.best_n :] if self.best_n else []
+        merged = {id(item): item for item in keep_low + keep_high}
+        self.ranked = sorted(merged.values(), key=lambda item: item[0])
+
+    def selection(self) -> tuple[list[tuple[str, np.ndarray, np.ndarray, str]], str]:
+        """The files to plot with a label each, worst first, and a sentence that says how they were chosen."""
+        if self.best_n + self.worst_n == 0:
+            return [], "Waveform plots are off (--plot-best 0 --plot-worst 0)."
+        if not self.ranked:
+            files = [(name, noisy, enhanced, "first file") for name, noisy, enhanced in self.first]
+            return files, (f"The first {len(files)} file(s), because there are no scores to rank by "
+                           "(needs --clean-dir and --metrics, or the dnsmos metric).")
+        label = LABELS.get(self.metric, self.metric)
+        worst = self.ranked[: self.worst_n]
+        worst_ids = {id(item) for item in worst}
+        best = [item for item in self.ranked[len(self.ranked) - self.best_n :] if id(item) not in worst_ids] if self.best_n else []
+        files = [(name, noisy, enhanced, f"worst #{i} ({label} {change:+.3f})") for i, (change, name, noisy, enhanced) in enumerate(worst, start=1)]
+        files += [(name, noisy, enhanced, f"best #{i} ({label} {change:+.3f})")
+                  for i, (change, name, noisy, enhanced) in enumerate(reversed(best), start=1)]
+        return files, (f"The {len(worst)} worst and {len(best)} best file(s) by change in {label} (denoised minus noisy input), worst first. "
+                       "Scores use the full file.")
+
+
 def waveform_spectrogram(name: str, noisy: np.ndarray, enhanced: np.ndarray, seconds: float) -> str:
     plt = pyplot()
     limit = min(len(noisy), len(enhanced), int(seconds * SAMPLE_RATE))
@@ -172,7 +228,7 @@ def summary_rows(rows: list[dict]) -> list[list[str]]:
     return out
 
 
-def generate_run(out_dir: Path, rows: list[dict], samples: list[tuple[str, np.ndarray, np.ndarray]], seconds: float, info: dict | None = None) -> Path:
+def generate_run(out_dir: Path, rows: list[dict], keeper: SampleKeeper, seconds: float, info: dict | None = None) -> Path:
     info = info or {}
     out_dir.mkdir(parents=True, exist_ok=True)
     rtf = mean_of(r.get("realtime_factor") for r in rows)
@@ -194,10 +250,11 @@ def generate_run(out_dir: Path, rows: list[dict], samples: list[tuple[str, np.nd
         "Per-file and per-SNR: the denoised bars should be higher than the noisy ones. Files where they are lower are the cases to listen to.",
     ])))
 
-    figures, skipped = [], []
-    for index, (name, noisy, enhanced) in enumerate(samples, start=1):
+    samples, selection = keeper.selection()
+    figures, skipped = [hr.paragraph(selection, note=True)], []
+    for name, noisy, enhanced, label in samples:
         figures.append(hr.figure(
-            f"Waveform and spectrogram: {name}", waveform_spectrogram(name, noisy, enhanced, seconds),
+            f"{label}: {name}", waveform_spectrogram(name, noisy, enhanced, seconds),
             f"First {min(seconds, len(noisy) / SAMPLE_RATE):.1f} s of the file. Scores use the full file."))
     per_file = per_file_metrics(rows)
     if per_file:

@@ -858,7 +858,8 @@ A `.pth` is exported and compiled once (about 10 s, printed), then cached in `.c
 | `--rnnoise-dir` | no | `./rnnoise` | Upstream checkout |
 | `--cache-dir` | no | `./.cache` | Compiled-model cache |
 | `--plots` | no | off | Write `<output>/analysis/inference_report.html` with waveform, spectrogram, per-file and per-SNR plots (section 12.8). Needs matplotlib |
-| `--plot-max-files` | no | 4 | How many files get a waveform and spectrogram plot |
+| `--plot-best` | no | 2 | Waveform and spectrogram plots for the N files that improved most (section 12.8) |
+| `--plot-worst` | no | 2 | Waveform and spectrogram plots for the N files that improved least or got worse |
 | `--plot-seconds` | no | 10 | Seconds of each file shown in the waveform and spectrogram plots |
 
 ### 12.3 Single file or folder
@@ -944,7 +945,7 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
 | Part | Needs | What it shows |
 | --- | --- | --- |
 | Run and summary | `--metrics` (and `--clean-dir` for the reference metrics) | The model, input, number of files, speed, and a table of the mean of each metric for the noisy input and the denoised output |
-| Waveform and spectrogram, one block per file | nothing (works for your own recordings) | For the first `--plot-max-files` files, the first `--plot-seconds` seconds: noisy input, denoised output, and the removed part (noisy minus denoised) as waveforms, then the spectrograms of the noisy input and the denoised output |
+| Waveform and spectrogram, one block per chosen file | `--clean-dir` and `--metrics` to choose the files; the plots themselves need nothing | For the `--plot-worst` worst and the `--plot-best` best files (worst first), the first `--plot-seconds` seconds: noisy input, denoised output, and the removed part (noisy minus denoised) as waveforms, then the spectrograms of the noisy input and the denoised output. Each block is labelled with its rank and score change, for example `worst #1 (PESQ -0.103)` |
 | Per-file metrics | `--clean-dir` and `--metrics` | Each metric for every file, noisy input against denoised. Shows where the model helps and where it makes a file worse |
 | Metrics by input SNR | `--clean-dir`, and file names that contain `snr<dB>` | Mean of each metric per input SNR, noisy against denoised, with the spread across files. Test-pair names from section 8 contain the SNR |
 
@@ -952,6 +953,8 @@ A part that cannot be built is replaced by a short note that says what is missin
 - **Waveform:** the denoised output should follow the speech, and the removed part should look like noise. If the removed part has the shape of speech, the model is cutting speech.
 - **Spectrogram:** noise shows as energy in gaps between words. It should be lower in the denoised output, and the speech bands should stay.
 - **Per-file and per-SNR:** the denoised bars should be higher than the noisy ones. Files where the denoised bar is lower are the cases to listen to.
+
+**Which files get waveform and spectrogram plots.** Files are ranked by the change of one score, denoised minus noisy input: PESQ, or the first of SI-SDR, STOI, fwSegSNR, DNSMOS OVRL that is available. The defaults show the 2 worst and the 2 best files (`--plot-worst 2 --plot-best 2`). Set a flag to 0 to skip that group, or raise it for more. With fewer files than requested, each file is shown once. Without scores (no `--clean-dir` and `--metrics`) there is nothing to rank by, so the first files are plotted instead and the report says so. The per-file and per-SNR plots always cover every file.
 
 The waveform and spectrogram plots show only the first `--plot-seconds` of each file, to keep the page small. The scores use the full file.
 
