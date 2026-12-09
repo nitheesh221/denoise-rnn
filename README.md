@@ -11,7 +11,7 @@ A complete, from-scratch guide to the [Xiph RNNoise](https://gitlab.xiph.org/xip
 | 2 | [Requirements](#2-requirements) | Hardware, OS, Python, system packages, `requirements.txt` |
 | 3 | [Setup on a new machine](#3-setup-on-a-new-machine) | Clone, build upstream RNNoise, install Python packages, sanity checks, updating later |
 | 4 | [Folder structure](#4-folder-structure) | Every folder and file, who creates it, and what is in it |
-| 5 | [Scripts at a glance](#5-scripts-at-a-glance) | The five scripts, their order, and the helper modules |
+| 5 | [Scripts at a glance](#5-scripts-at-a-glance) | The scripts, their order, and the helper modules |
 | 6 | [Online dataset](#6-online-dataset) | Links, what is downloaded, archive structure, how clips are cut, resulting folders |
 | 7 | [Local dataset](#7-local-dataset) | How to sort and place your own files, supported formats, how they are converted |
 | 8 | [Building the dataset](#8-building-the-dataset) | `build_dataset.py`: what it does step by step, arguments, outputs, the train/val/test split |
@@ -225,6 +225,7 @@ rnnoise_train/                                 project folder (this repository)
     train.py                                   training                                     (section 9)
     infer.py                                   denoise one file or a folder, write a CSV    (section 12)
     evaluate.py                                score one file triple; --self-test           (section 13)
+    plot_run.py                                plots + report.md to analyse a training run  (section 9.8)
     rnnoise_tools.py                           helper: audio I/O, export, compile, denoise
     rnnoise_metrics.py                         helper: PESQ, STOI, SI-SDR, fwSegSNR, DNSMOS
     prepare_pcm.py, make_test_mix.py           optional manual utilities (not used by the steps)
@@ -264,6 +265,7 @@ rnnoise_train/                                 project folder (this repository)
 | 3 | `train.py` | a built dataset | `runs/<name>/` (checkpoints, logs) |
 | 4 | `infer.py` | a model + a file or folder | `outputs/<name>/` (denoised wavs, `inference.csv`) |
 | - | `evaluate.py` | one clean, noisy, denoised triple | printed scores, optional JSON |
+| - | `plot_run.py` | a run folder from `train.py` | `runs/<name>/analysis/` (plots and `report.md`) |
 
 Every script prints its full argument list with `python3 scripts/<script>.py --help`.
 
@@ -513,27 +515,29 @@ python3 scripts/train.py \
   --select-metric pesq --top-n 3
 ```
 
-This fine-tunes the released model on GPUs 0 and 1, validates every epoch with four metrics, ranks epochs by PESQ, and keeps the 3 best.
+This fine-tunes the released model on GPUs 0 and 1, validates every epoch with four metrics, ranks epochs by PESQ, and keeps the 3 best. Add `--last-n 3` to also keep the 3 most recent epochs.
 
-Start-up output:
+Before anything is trained, `train.py` prints every parameter it will use (section 9.7). Then the training start-up output follows:
 
 ```text
-dataset split (files): {"speech": {"train": 22, "val": 4, "test": 4}, "noise": {"train": 17, "val": 4, "test": 4}}
 model: 2884769 weights
 validation metrics ['pesq', 'stoi', 'si_sdr', 'fwsegsnr'] on 16 clean/noisy pairs from .../val/mixes.csv
 devices: cuda:0, cuda:1 | train sequences: 1000 | batch 16 per device, 32 per step | 31 steps per epoch
-select metric: pesq (higher is better), top-3
+select metric: pesq (higher is better), top-3, last-1
 validating the --init model as epoch 0 (baseline)
 [epoch 0] val_loss=0.1687  pesq=2.58  stoi=0.989  si_sdr=14.49  fwsegsnr=...  si_sdri=6.94  pesq=2.585  top-3
 epoch 1/10: 100%|██████| 31/31 [..., loss=0.0874]
 [epoch 1] train_loss=0.0874  val_loss=0.1188  pesq=2.64 ...  top-3
 ...
 done. run folder: .../runs/online_v1_ft
+  best checkpoint: .../runs/online_v1_ft/checkpoints/best.pth
+  ...
+  analysis:        .../runs/online_v1_ft/analysis/report.md
 ```
 
 ### 9.2 How training works
 
-1. **Setup.** Reads the dataset paths, checks the options, picks the devices from `--gpus`, and writes `config.json`.
+1. **Setup.** Reads the dataset paths, checks the options, picks the devices from `--gpus`, prints all parameters (section 9.7), and writes `config.json` and `run_params.txt`.
 2. **One process per GPU.** With several GPUs, each GPU gets its own process (PyTorch DistributedDataParallel). Each process builds the upstream `RNNoise` network and loads the `--init` weights. With `--sparsity keep` it records which GRU weights are zero.
 3. **Data.** `train.f32` is memory-mapped (not loaded into RAM) and cut into sequences of `--sequence-length` frames. Each item gives the network the 65 features and gives the loss the 32 target gains and the VAD label. With several GPUs each GPU gets a different, freshly shuffled share every epoch.
 4. **Epoch 0.** The `--init` model is validated first, unchanged, so you have the baseline in the same logs.
@@ -550,6 +554,8 @@ done. run folder: .../runs/online_v1_ft
    - `val_loss` on `features/val.f32`.
    - If `--val-metrics` is set, the current weights are exported to C, a denoiser is compiled (about 10 s), and every val noisy file is denoised and scored against its clean file. The noisy file itself is also scored, as the baseline.
 7. **Top-N.** The epoch's `--select-metric` value is compared with the kept epochs. If it is in the top `--top-n`, it is saved as `epoch_XXX.pth`. A checkpoint that drops out of the top-N is deleted. `best.pth` is a copy of rank 1. `top_n.csv` is rewritten, `train_log.csv` and `val_metrics_per_file.csv` get new rows, and `last.pth` (with optimizer state) is overwritten.
+8. **Last-N.** With `--last-n N` (N above 1), a copy of `last.pth` is also stored as `checkpoints/last_n/epoch_XXX.pth` and only the N newest epochs are kept, whatever their score. This is independent of top-N, so you can compare the best epochs with the final ones, or resume from an earlier epoch.
+9. **At the end.** Plots and `analysis/report.md` are written (section 9.8).
 
 ### 9.3 Choosing GPUs
 
@@ -575,7 +581,9 @@ done. run folder: .../runs/online_v1_ft
 | `--no-baseline` | off | Skip the epoch-0 validation of the `--init` model |
 | `--select-metric` | `auto` | Which value ranks checkpoints (table below) |
 | `--top-n N` | 3 | How many best checkpoints to keep |
+| `--last-n N` | 1 | Also keep the N most recent epochs in `checkpoints/last_n/`, whatever their score. `last.pth` is always the newest. 1 = `last.pth` only |
 | `--save-every N` | 0 | Also keep every N-th epoch, whatever its rank |
+| `--no-plots` | off | Do not write the analysis plots and `report.md` at the end (section 9.8) |
 | `--dnsmos-onnx` | `models/dnsmos/sig_bak_ovr.onnx` | DNSMOS model, only for `dnsmos` |
 
 `val_loss` is always computed when `features/val.f32` exists, even with `--val-metrics none`, because it is fast.
@@ -595,7 +603,8 @@ Epoch 0 takes part in the ranking. If no trained epoch beats the pretrained mode
 
 ```text
 runs/online_v1_ft/
-  config.json                  all arguments, devices, dataset split               (at start)
+  config.json                  all arguments, devices, environment, derived plan   (at start)
+  run_params.txt               the parameter block printed before training         (at start)
   train_log.csv                one row per epoch                                   (each epoch)
   val_metrics_per_file.csv     one row per val audio file per validated epoch      (each epoch)
   top_n.csv                    current top-N ranking                               (each epoch)
@@ -603,7 +612,9 @@ runs/online_v1_ft/
     best.pth                   rank-1 checkpoint: use this for testing and inference
     epoch_XXX.pth              the other kept top-N epochs
     last.pth                   latest epoch + optimizer state, for --resume
+    last_n/epoch_XXX.pth       the N most recent epochs, only with --last-n N (N above 1)
   val_audio/epoch_XXX/*.wav    only with --save-val-audio
+  analysis/                    plots and report.md                                 (at the end, section 9.8)
 ```
 
 Everything appears while training runs. Watch it from a second terminal:
@@ -653,6 +664,45 @@ Each checkpoint is a normal upstream-format `.pth` (`model_args`, `model_kwargs`
 | `--rnnoise-dir` | `./rnnoise` | Upstream checkout |
 
 Every hyperparameter is explained in section 10.
+
+### 9.7 Parameters printed before training
+
+Right after the arguments are checked, and before any GPU work starts, `train.py` prints one block with everything this run will use. Read it before you leave a long run unattended; press Ctrl-C if something is wrong. The same block is saved to `runs/<name>/run_params.txt` (appended on `--resume`, so the history of a run stays in one file), and the values are saved in `config.json`.
+
+```text
+============================== training run ==============================
+[run]            start time, host, the exact command line, output folder, resume file
+[software]       Python, PyTorch and CUDA versions, git commit of this project and of rnnoise/
+[data]           dataset, feature files with sequence counts and hours per pass, val pairs, file split
+[model]          --init (resolved path), cond/gru size, sparsity
+[optimisation]   epochs, batch size, learning rate (and its value at the last step), decay, gamma, seed
+[plan]           GPUs with names and memory, sequences per step, steps per epoch, total steps, whether epoch 0 is validated
+[hardware]       --gpus, data workers
+[validation]     metrics, how often, how many pairs
+[checkpoints]    select metric, top-n, last-n, save-every, whether analysis plots are on
+[other]          any argument not listed above, so nothing is hidden
+[warnings]       only if something is wrong, for example too few sequences to fill one batch
+==========================================================================
+```
+
+### 9.8 Analysis plots and report (RCA)
+
+When training ends, `train.py` writes `runs/<name>/analysis/` (skip it with `--no-plots`). You can also run it yourself at any time, even while training is still going, because it only reads the run folder:
+
+```bash
+python3 scripts/plot_run.py runs/online_v1_ft
+```
+
+| File | What it shows | Use it to find |
+| --- | --- | --- |
+| `01_loss.png` | Train and validation loss per epoch, the epoch-0 (`--init`) loss, the best checkpoint, the gap between the two curves; gain and VAD loss separately | Overfitting (validation loss rises while train loss falls), under-training (both still falling), a model worse than the starting point |
+| `02_metrics.png` | Every validation metric per epoch against the noisy input and the epoch-0 model | Whether quality still improves, and whether the best epoch is also best for the other metrics |
+| `03_lr_time.png` | Learning rate and seconds per epoch (training and validation) | A learning rate that decays too fast or too slow, slow validation |
+| `04_by_snr.png` | Metrics grouped by the input SNR of the validation pairs: noisy input, epoch 0, best, last | Conditions where the model is weak, for example 0 dB |
+| `05_per_file.png` | Change per validation file, best epoch against epoch 0, worst files at the top | Single files or speakers that get worse |
+| `report.md` | Run settings, epoch 0 / best / last table, the kept checkpoints (top-N and last-N), and automatic findings | A first diagnosis to check against the plots |
+
+The findings in `report.md` are rule-based hints, not conclusions: whether the best epoch beat the `--init` model, a plateau (no gain over the last 20% of epochs), overfitting (validation loss lowest earlier than the last epoch while train loss still falls), a generalisation gap (validation loss above 1.3 times train loss), diverged or spiking loss, files and SNRs where the model got worse, and a small training set. Plots need `matplotlib` (listed in `requirements.txt`); if it is missing, training still finishes and prints how to install it.
 
 ---
 
@@ -956,7 +1006,7 @@ python3 scripts/train.py --dataset data/dataset/online_v1 --output runs/online_v
   --resume runs/online_v1_ft/checkpoints/last.pth
 ```
 
-Weights, optimizer, learning-rate schedule, and the top-N ranking continue, and the CSVs are appended. To train on different data, start a new `--output` with `--init runs/online_v1_ft/checkpoints/best.pth` instead.
+Weights, optimizer, learning-rate schedule, and the top-N ranking continue, and the CSVs are appended. With `--last-n N` you can also roll back: pass `--resume runs/online_v1_ft/checkpoints/last_n/epoch_015.pth` to continue from epoch 15. The `last_n/` files of the epochs that are trained again (16 and later) are deleted first, so the folder always matches the timeline of the run. Top-N files of the abandoned epochs stay in `checkpoints/` but are no longer in the ranking, so delete them if you do not need them. The parameter block of every resume is appended to `run_params.txt`. To train on different data, start a new `--output` with `--init runs/online_v1_ft/checkpoints/best.pth` instead.
 
 ---
 
@@ -993,4 +1043,5 @@ It writes `runs/upstream_ft/checkpoints/rnnoise_<epoch>.pth` every epoch. Those 
 | `--val-metrics includes dnsmos but ... is missing` | Section 3.5, or leave `dnsmos` out |
 | `pesq` fails to install, or fails with NumPy 2 | `sudo apt-get install python3-dev`, and use the pinned `numpy==1.24.3` |
 | `ffmpeg is not on PATH` | Install ffmpeg (section 3.1) |
+| `analysis plots skipped (No module named 'matplotlib')` | `python3 -m pip install matplotlib==3.9.4`, then `python3 scripts/plot_run.py runs/<name>` |
 | Scores worse than the noisy input | Check that clean and noisy names match, and that the files come from `test/mixes`, which never enter training |
