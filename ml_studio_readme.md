@@ -3,13 +3,17 @@
 Project: speech denoising by fine-tuning (or training from scratch) the Xiph RNNoise network.
 The model has 2,884,769 weights (2 convolutions and 3 GRU layers of 384 units). It works on 48 kHz mono audio in 10 ms frames and predicts 32 band gains and a speech-activity (VAD) value per frame.
 
-Items marked **TODO(measure)** are numbers nobody has measured yet. They are listed in section 6 under "Still to be measured". Everything else below was taken from the code or from runs that were made.
+**Scope of ML-Studio for this project: training, testing (evaluation) and analysis.**
+Datasets are made and uploaded in a separate data dashboard. ML-Studio never builds a dataset. The user picks a ready dataset in the ML-Studio flow, and ML-Studio passes that dataset's folder to the training command as `--dataset <folder>` (section 2.1).
+The dataset-building scripts stay in the repository, but ML-Studio does not call them. A variant of this document that also covers dataset building is `ml_studio_readme_with_data_prep.md`.
+
+Items marked **TODO(measure)** are numbers nobody has measured yet (section 6.5). Everything else was taken from the code or from runs that were made.
 
 ---
 
 ## 1. How to run
 
-### 1.1 One-time setup (Linux, Ubuntu tested)
+### 1.1 One-time setup of the training image (Linux, Ubuntu tested)
 
 ```bash
 sudo apt-get update
@@ -21,7 +25,7 @@ cd rnnoise_train
 git clone https://gitlab.xiph.org/xiph/rnnoise.git rnnoise
 cd rnnoise
 git checkout 70f1d256acd4b34a572f999a05c87bf00b67730d   # upstream version these scripts were tested with
-./autogen.sh        # also downloads the pretrained weights (about 80 MB) from media.xiph.org
+./autogen.sh        # also downloads the pretrained weights (about 60 MB) from media.xiph.org
 ./configure
 make -j"$(nproc)"
 cd ..
@@ -30,14 +34,16 @@ python3.10 -m venv .venv && source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
 
-All commands below run from the project folder (`rnnoise_train/`), never from inside `rnnoise/`.
-The upstream checkout is expected at `./rnnoise`. Set the environment variable `RNNOISE=/path/to/rnnoise` to put it somewhere else.
+The commands above are the tested route. For the image, training, evaluation and inference only use these parts of the upstream checkout: `src/*.c`, `include/`, `examples/rnnoise_demo.c`, `torch/rnnoise/` and the downloaded weights (`models/rnnoise10Gb_15.pth` and `rnnoise_data-<hash>.tar.gz`). `./configure` and `make` are not used by them (only by dataset building, which is not part of ML-Studio), so `./download_model.sh` can replace `./autogen.sh` and the two build steps. That shorter route was read from the code and has not been run end to end.
+
+All commands run from the project folder (`rnnoise_train/`), never from inside `rnnoise/`.
+The upstream checkout is expected at `./rnnoise`; set the environment variable `RNNOISE=/path/to/rnnoise` to put it somewhere else.
 
 Check the setup:
 
 ```bash
-ls rnnoise/dump_features rnnoise/examples/rnnoise_demo rnnoise/models/rnnoise10Gb_15.pth rnnoise/rnnoise_data-*.tar.gz   # all four must exist
-python3 scripts/evaluate.py --self-test                                                                              # ends with "self-test passed"
+ls rnnoise/models/rnnoise10Gb_15.pth rnnoise/rnnoise_data-*.tar.gz rnnoise/src/denoise.c rnnoise/torch/rnnoise/rnnoise.py
+python3 scripts/evaluate.py --self-test            # ends with "self-test passed"
 python3 -c "import torch; print(torch.__version__, torch.cuda.device_count(), 'GPU(s)')"
 ```
 
@@ -61,97 +67,82 @@ Pinned in `requirements.txt`:
 
 | Item | Why |
 | --- | --- |
-| `gcc`, `make`, `autoconf`, `automake`, `libtool`, `pkg-config` | build upstream RNNoise (`./autogen.sh`, `./configure`, `make`). This produces `rnnoise/dump_features`, which `build_dataset.py` needs |
-| `gcc` (again, at run time) | every checkpoint that is validated or used for inference is exported to C and compiled into a small denoiser (about 10 s, cached in `.cache/` by the checkpoint hash) |
-| `python3-dev` | to compile the `pesq` package |
-| `ffmpeg`, `ffprobe` | reads and writes every audio format and resamples to 48 kHz mono |
-| `git`, `wget` | cloning and downloading |
-| network access to `media.xiph.org` (once) | `./autogen.sh` downloads the pretrained weights |
+| `gcc` (build-essential) | every checkpoint that is validated or used for inference is exported to C and compiled into a small denoiser (about 10 s, cached in `.cache/` by the checkpoint hash). **Needed at run time** |
+| `python3-dev` | to compile the `pesq` package at install |
+| `ffmpeg`, `ffprobe` | reads and writes audio files (validation pairs, inference input and output) |
+| `git`, `wget` | cloning and downloading the weights |
+| `autoconf`, `automake`, `libtool`, `pkg-config` | only for `./autogen.sh` as in the tested route; not needed at run time |
+| network access to `media.xiph.org` (once, at image build) | the pretrained weights |
 
 No CUDA extensions and no flash-attn.
 
 ### 1.4 Commands
 
-#### Data (run once per dataset)
-
-```bash
-python3 scripts/build_dataset.py \
-  --speech-dir <folder of clean speech> \
-  --noise-dir  <folder of noise-only audio> \
-  --out data/dataset/<name> \
-  --split-by speaker \
-  --train-sequences 1000 --val-sequences 100
-```
-
-Small public example (downloads CMU Arctic speech and makes synthetic noise):
-
-```bash
-python3 scripts/download_small_dataset.py --root .
-python3 scripts/build_dataset.py \
-  --speech-dir data/raw/online/speech --noise-dir data/raw/online/noise \
-  --out data/dataset/online_v1 --train-sequences 1000 --val-sequences 100
-```
+`$DATASET` is the dataset folder picked in the flow (section 2.1). `$RUN` is the run folder ML-Studio creates.
 
 #### Training
 
 ```bash
 python3 scripts/train.py \
-  --dataset data/dataset/<name> \
-  --output runs/<run name> \
+  --dataset "$DATASET" \
+  --output "$RUN" \
   --gpus all \
-  --epochs 15 --batch-size 8 --lr 1e-4 \
+  --epochs 15 --batch-size 16 --lr 1e-4 \
   --val-metrics pesq,stoi,si_sdr \
   --select-metric pesq --top-n 3 --last-n 2
 ```
 
-Smoke test (1 epoch):
+Resume (the run folder must already exist, and `--epochs` is the number of the last epoch):
 
 ```bash
-python3 scripts/train.py --dataset data/dataset/online_v1 --output runs/smoke \
-  --gpus 0,1 --epochs 1 --val-metrics pesq --val-max-files 4
+python3 scripts/train.py --dataset "$DATASET" --output "$RUN" \
+  --resume "$RUN/checkpoints/last.pth" --epochs 30
 ```
 
-Resume (the output folder must already exist, and `--epochs` is the number of the last epoch):
-
-```bash
-python3 scripts/train.py --dataset data/dataset/<name> --output runs/<run name> \
-  --resume runs/<run name>/checkpoints/last.pth --epochs 30
-```
-
-Before training starts, `train.py` prints every parameter it will use and writes the same block to `runs/<name>/run_params.txt`.
+Before training starts, `train.py` prints every parameter it will use and writes the same block to `$RUN/run_params.txt`.
 
 #### Evaluation (held-out test pairs, trained model against the pretrained one)
 
 ```bash
-T=data/dataset/<name>/test/mixes
+T="$DATASET/test/mixes"
 
-python3 scripts/infer.py --model runs/<run name>/checkpoints/best.pth \
-  --input $T/noisy --clean-dir $T/clean \
+python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" \
+  --input "$T/noisy" --clean-dir "$T/clean" \
   --metrics pesq,stoi,si_sdr,fwsegsnr --plots \
-  --output outputs/test_trained
+  --output "$RUN/test_trained"
 
 python3 scripts/infer.py --model pretrained \
-  --input $T/noisy --clean-dir $T/clean \
+  --input "$T/noisy" --clean-dir "$T/clean" \
   --metrics pesq,stoi,si_sdr,fwsegsnr --plots \
-  --output outputs/test_pretrained
+  --output "$RUN/test_pretrained"
 ```
 
 Each run prints the mean of every metric (denoised and noisy input), writes per-file rows to `<output>/inference.csv`, and with `--plots` writes `<output>/analysis/inference_report.html`.
+Side-by-side report of both runs:
+
+```bash
+python3 scripts/plot_inference.py --compare "$RUN/test_pretrained" "$RUN/test_trained" --labels pretrained trained --out "$RUN/test_compare"
+```
+
 Score one file by hand:
 
 ```bash
 python3 scripts/evaluate.py --clean clean.wav --noisy noisy.wav --enhanced denoised.wav --metrics pesq,stoi,si_sdr,fwsegsnr
 ```
 
+#### Analysis
+
+```bash
+python3 scripts/plot_run.py "$RUN"        # rebuilds $RUN/analysis/train_report.html from the logs; also works while training runs
+```
+
+`train.py` writes the same report itself at the end of training. Each report is one self-contained HTML file (no separate image files).
+
 #### Inference
 
 ```bash
-# one file
-python3 scripts/infer.py --model runs/<run name>/checkpoints/best.pth --input noisy.wav --output denoised.wav
-# a folder (any format, any sample rate, mono or stereo)
-python3 scripts/infer.py --model runs/<run name>/checkpoints/best.pth --input <folder> --output outputs/<name>
-# the released model, for comparison
-python3 scripts/infer.py --model pretrained --input <folder> --output outputs/<name>_pretrained
+python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" --input noisy.wav --output denoised.wav     # one file
+python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" --input <folder> --output outputs/<name>    # a folder (any format, rate, mono or stereo)
 ```
 
 Output is 48 kHz mono WAV (add `--keep-input-rate` to write each file at its input rate).
@@ -160,76 +151,130 @@ Output is 48 kHz mono WAV (add `--keep-input-rate` to write each file at its inp
 
 ## 2. Data
 
-### 2.1 Input format
+Datasets are built and uploaded in the data dashboard. This section is the contract: what a dataset folder must look like when ML-Studio hands it to the training command.
 
-Two folders of audio files. No labels or annotation files.
+### 2.1 Connection to the training command
 
-| Input | Content | Required |
+1. In the ML-Studio flow, the user picks a dataset from the data dashboard.
+2. ML-Studio makes that dataset's folder available on the training machine (mounted or copied) and puts its absolute path in `$DATASET`.
+3. The path goes to the command as `--dataset "$DATASET"`. Nothing else about the data is passed. `--dataset` fills in these paths itself:
+
+| Derived path | Meaning | Needed for |
 | --- | --- | --- |
-| `--speech-dir` (repeatable) | clean speech only, no background noise | yes |
-| `--noise-dir` (repeatable) | noise only, no speech | yes |
-| `--fg-noise-dir` (repeatable) | short transient sounds (claps, keyboard, door), mixed on top of the background noise. Used for training only | no |
-| `--rir-list` | text file with one room-impulse-response file path per line, for reverberation | no |
+| `$DATASET/features/train.f32` | training features | **always** (training stops without it) |
+| `$DATASET/features/val.f32` | validation features | `val_loss` (optional) |
+| `$DATASET/val/mixes.csv` and the audio files it names | validation clean/noisy pairs | `--val-metrics` (optional) |
+| `$DATASET/test/mixes.csv` and `$DATASET/test/mixes/{clean,noisy}/` | held-out test pairs | evaluation after training (optional for training) |
+| `$DATASET/dataset.json` | summary of the dataset | printed in the parameter block only (optional) |
 
-Accepted files: `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, found in sub-folders too, any sample rate and channel count (everything is converted to 48 kHz mono 16-bit).
-Raw PCM (`.sw`, `.raw`) is not read. Convert it first with `ffmpeg -f s16le -ar 48000 -ac 1 -i in.sw out.wav`.
+The three first paths can also be given one by one (`--train-features`, `--val-features`, `--val-mixes`) when the dataset does not follow this layout.
 
-Example layout for speech (any folder names; the Telugu set has this shape):
-
-```text
-Telugu_clean/
-  female/tef_01033_00007107192.wav        speaker tef_01033
-  male/tem_00682_00520512236.wav          speaker tem_00682
-noise/
-  DKITCHEN.wav, TMETRO.wav, ...
-```
-
-### 2.2 What `build_dataset.py` writes
+### 2.2 Folder structure
 
 ```text
-data/dataset/<name>/
-  manifest.csv                every source file with its split
-  dataset.json                counts, durations, arguments, feature sizes
-  train/ val/ test/           {speech,noise}/<name>.wav   copies of the split files (48 kHz mono)
-  pcm/                        raw 48 kHz 16-bit PCM per split (input of dump_features)
-  val/mixes/{clean,noisy}/    clean/noisy wav pairs with the same file name, plus val/mixes.csv
-  test/mixes/{clean,noisy}/   same for test, plus test/mixes.csv
-  features/train.f32          training features
-  features/val.f32            validation features (for val_loss)
+<dataset folder>/                       picked in the flow, becomes $DATASET
+  features/
+    train.f32                           REQUIRED   training features
+    val.f32                             optional   validation features (for val_loss)
+  val/
+    mixes.csv                           optional   validation pairs (for --val-metrics)
+    mixes/clean/<id>.wav                           clean reference of each pair
+    mixes/noisy/<id>.wav                           noisy input of each pair, same length as the clean file
+  test/
+    mixes.csv                           optional   held-out test pairs (for evaluation)
+    mixes/clean/<id>.wav
+    mixes/noisy/<id>.wav
+  dataset.json                          optional   counts and durations, shown in the parameter block
+  manifest.csv, train/, pcm/ ...        not read by training, evaluation or inference (may be present)
 ```
 
-Feature format: little-endian float32, 98 values per 10 ms frame = 65 input features + 32 target band gains + 1 VAD label. One training item is 2,000 frames (20 s). `train.f32` size = sequences x 2000 x 98 x 4 bytes (1,000 sequences = 784 MB).
+Paths inside `mixes.csv` are relative to the folder that contains the csv (`val/` or `test/`).
+Audio files can be any format that ffmpeg reads and any sample rate; they are converted to 48 kHz mono when loaded. 48 kHz mono 16-bit WAV is what the data dashboard is expected to deliver.
 
-One example record of each table:
+### 2.3 File formats
 
-`manifest.csv` (columns `kind,split,name,speaker,file,source,duration_s`):
+**`features/train.f32`, `features/val.f32`:** raw little-endian float32, no header. Each 10 ms frame is 98 values: 65 input features, then 32 target band gains, then 1 VAD label. One training item is 2,000 consecutive frames (20 s), so the file size is `sequences x 2000 x 98 x 4` bytes (1,000 sequences = 784,000,000 bytes). A trailing partial sequence is ignored. The features must be in the RNNoise `dump_features` format; features in any other layout will train without an error and give a useless model.
+
+**`mixes.csv`:** one row per clean/noisy pair.
+
+| Column | Needed | Content |
+| --- | --- | --- |
+| `id` | yes | unique pair name; used in the results tables |
+| `clean` | yes | path of the clean wav, relative to the csv |
+| `noisy` | yes | path of the noisy wav, relative to the csv |
+| `snr_db` | recommended | SNR of the noisy mix in dB. Used by the by-SNR plot in `train_report.html`; without it that plot is skipped |
+| other columns | no | ignored (for example `speech_source`, `noise_source`, `duration_s`) |
+
+The clean and noisy file of a pair must have the same length and be time-aligned.
+
+The by-SNR plot in the test evaluation (`inference_report.html`) reads the SNR from the **file name** instead: a name that contains `snr<number>` (for example `..__snr5.wav`, `..__snr0.wav`). Without that, the other plots still work and the by-SNR plot is skipped. The clean and noisy files of a pair must also have the same file name, because `infer.py --clean-dir` matches them by name.
+
+**`dataset.json`** (optional): only the `counts` entry is read, for the parameter block. Any other content is ignored.
+
+### 2.4 Example record
+
+One row of `val/mixes.csv` (the rest of the file has the same columns):
 
 ```text
-speech,train,tem_00682_01537231382,tem_00682,train/speech/tem_00682_01537231382.wav,/path/SAMPLE_prepared/clean/tem_00682_01537231382.wav,11.947
+id,clean,noisy,snr_db,speech_source,noise_source,duration_s
+tem_00682_00520512236__65808__3bagbrew__talking-traffic-lights2__snr5,mixes/clean/tem_00682_00520512236__65808__3bagbrew__talking-traffic-lights2__snr5.wav,mixes/noisy/tem_00682_00520512236__65808__3bagbrew__talking-traffic-lights2__snr5.wav,5.0,/data/clean/tem_00682_00520512236.wav,/data/noise/65808__3bagbrew__talking-traffic-lights2.wav,12.288
 ```
 
-`val/mixes.csv` (columns `id,clean,noisy,snr_db,speech_source,noise_source,duration_s`):
+One training item (what `features/train.f32` contains), per frame: 65 input features, 32 target gains, 1 VAD label (floats).
 
-```text
-tem_00682_00520512236__65808__3bagbrew__talking-traffic-lights2__snr5,mixes/clean/<id>.wav,mixes/noisy/<id>.wav,5.0,/path/clean/tem_00682_00520512236.wav,/path/noise/65808__3bagbrew__talking-traffic-lights2.wav,12.288
-```
+### 2.5 Preprocessing and splits
 
-### 2.3 Preprocessing that must run before training
+- **Preprocessing in ML-Studio: none.** Every step that turns audio into features and pairs is done in the data dashboard before the dataset is offered.
+- **Splits:** the dataset arrives already split. ML-Studio does not make or change splits:
 
-`scripts/build_dataset.py` is required. It splits the files, converts them, builds the clean/noisy pairs and runs the compiled `rnnoise/dump_features`, which randomly mixes speech and noise (random windows, levels and SNR, optional reverberation) into the training features.
-`--train-sequences` is how many 20 s mixtures to make. It is independent of the number of files. The mixtures are random, so more sequences give more combinations but not new speakers or noise types.
-
-### 2.4 Splits
-
-| Part | How |
+| Part of the dataset | Used for |
 | --- | --- |
-| Speech, `--split-by file` (default) | files are sorted, shuffled with `--seed` (default 1234), then cut by `--val-ratio` (0.15) and `--test-ratio` (0.15); the rest is train. A file is never cut |
-| Speech, `--split-by speaker` | whole speakers go to one split. The speaker is read from names like `tef_01033_00007107192.wav` (`tef_01033`). Each group (the letters before the first number, for example `tef` and `tem`) is split on its own, so val and test get both. A name that does not match this pattern counts as its own speaker, i.e. the file split |
-| Noise | always split by file, shuffled with `--seed + 1`. Foreground noise is train only |
-| Validation and test pairs | each val and test speech file is mixed with a noise file of the same split at fixed SNRs `--mix-snrs` (default 0, 5, 10, 15 dB). The SNR is in the file name (`..__snr5.wav`) |
-| What training uses | `train.f32` to learn; `val.f32` for `val_loss`; the val pairs for the quality metrics that rank checkpoints. The **test split is never touched by `train.py`**; it is only for the final evaluation |
+| `features/train.f32` | what the model learns from |
+| `features/val.f32` | `val_loss` after each epoch |
+| `val/mixes.csv` | the quality metrics (PESQ, STOI, SI-SDR, ...) that rank the checkpoints |
+| `test/mixes.csv` | final evaluation only. `train.py` never reads it |
 
-Each split needs at least one speech and one noise file (with 3 or more files each split gets at least one). `build_dataset.py` stops with a message otherwise.
+For a trustworthy test score the data dashboard should keep the speakers and noise files of val and test out of train.
+
+### 2.6 What works with which parts
+
+| Dataset has | Allowed | Not possible |
+| --- | --- | --- |
+| `train.f32` only | training; checkpoints ranked by `train_loss` (the weakest choice, it cannot show overfitting) | `val_loss`, `--val-metrics`, evaluation |
+| + `val.f32` | `val_loss`; `--select-metric val_loss` | `--val-metrics` |
+| + `val/mixes.csv` | `--val-metrics pesq,stoi,si_sdr,fwsegsnr`; `--select-metric pesq` | |
+| + `test/mixes.csv` | evaluation of the trained model against the pretrained one (section 1.4) | |
+
+A dataset with all four parts is the full flow.
+
+### 2.7 Check before training
+
+Run this on `$DATASET` before starting; it prints the numbers that the training banner will use and lists problems. (Tested on a dataset folder with 100 train sequences, 20 val sequences and 32 val and test pairs, and with one deliberately missing file.)
+
+```bash
+python3 - "$DATASET" <<'PY'
+import csv, sys
+from pathlib import Path
+d = Path(sys.argv[1]); seq = 2000 * 98 * 4; problems = []
+def sequences(p):
+    return p.stat().st_size // seq if p.is_file() else None
+train, val = d / "features" / "train.f32", d / "features" / "val.f32"
+print("train sequences:", sequences(train), "| val sequences:", sequences(val))
+if not train.is_file(): problems.append("features/train.f32 is missing")
+elif train.stat().st_size % seq: problems.append("train.f32 is not a whole number of 2000-frame sequences")
+for split in ("val", "test"):
+    table = d / split / "mixes.csv"
+    if not table.is_file():
+        print(f"{split}: no mixes.csv ({'validation metrics' if split == 'val' else 'test evaluation'} not possible)"); continue
+    rows = list(csv.DictReader(open(table)))
+    missing = [r[c] for r in rows for c in ("clean", "noisy") if not (table.parent / r[c]).is_file()]
+    print(f"{split}: {len(rows)} clean/noisy pairs, {len(missing)} files missing")
+    if missing: problems.append(f"{split}/mixes.csv points to missing files, for example {missing[0]}")
+print("PROBLEMS:", problems or "none")
+PY
+```
+
+Also remember: `--batch-size` x number of GPUs must not exceed the number of training sequences (section 6.4).
 
 ---
 
@@ -239,8 +284,8 @@ Each split needs at least one speech and one noise file (with 3 or more files ea
 
 | `--init` | Weights | Source |
 | --- | --- | --- |
-| `pretrained` (default) | `rnnoise/models/rnnoise10Gb_15.pth` (the released RNNoise model) | downloaded by `./autogen.sh` from `media.xiph.org` |
-| path to a `.pth` | any checkpoint written by this project (for example `runs/<name>/checkpoints/best.pth`) | local |
+| `pretrained` (default) | `rnnoise/models/rnnoise10Gb_15.pth` (the released RNNoise model) | downloaded at image build from `media.xiph.org` |
+| path to a `.pth` | any checkpoint written by this project (for example `<run>/checkpoints/best.pth`, to continue from an earlier run) | local |
 | `none` | random initialisation (use `--lr 1e-3`) | |
 
 No Hugging Face or GCS model is used. The network size is fixed by the checkpoint (`--cond-size 128`, `--gru-size 384`).
@@ -256,10 +301,11 @@ No Hugging Face or GCS model is used. The network size is fixed by the checkpoin
 - Only 2 x L4 (8.9) were used so far. The other "expected to work" entries are inferred from the PyTorch build, not tested.
 - Training also runs on CPU (`--gpus cpu`), much slower.
 - **Software versions:** PyTorch 2.5.1 with the CUDA 12.1 runtime and the cuDNN that ships inside the wheel (no separate CUDA toolkit install is needed). The NVIDIA driver must support CUDA 12.x (525 or newer). NCCL ships with the wheel.
-- **Minimum GPU memory:** **TODO(measure).** The network is small (2.9 M weights). The default batch of 16 sequences x 2,000 frames per GPU is estimated at about 2 GB, which is not measured yet (section 6).
+- **Minimum GPU memory:** **TODO(measure).** The network is small (2.9 M weights). The default batch of 16 sequences x 2,000 frames per GPU is estimated at about 2 GB, which is not measured yet.
 - **Precision:** fp32 only. There is no autocast, bf16 or fp16 path.
 - **Multi-GPU:** supported on one machine with PyTorch DistributedDataParallel (one process per GPU via `mp.spawn`, NCCL backend; gloo on CPU). Chosen with `--gpus` (`auto`, `all`, `0`, `0,1`, `cpu`). `--batch-size` is per GPU. Validation runs on the first GPU only. DeepSpeed and multi-node are not supported.
-- **Tokens or credentials:** none are needed. Every download is public: `media.xiph.org` (pretrained weights), Zenodo (the DEMAND noise set, optional), GitHub (the DNSMOS ONNX file, optional). Nothing must be put in the code or README.
+- **Disk and memory on the training machine:** the training features are memory-mapped, so they do not have to fit in RAM. Space is needed for the dataset (1,000 training sequences = 784 MB) and the run folder (each checkpoint is about 12 MB, and `last.pth` about 35 MB because it also holds the optimizer state; these sizes follow from the 2.9 M weights and have not been checked on disk).
+- **Tokens or credentials:** none are needed. The only download is the pretrained weights from `media.xiph.org`, at image build time (and, optionally, the DNSMOS ONNX file from GitHub). Nothing must be put in the code or README.
 
 ---
 
@@ -268,11 +314,11 @@ No Hugging Face or GCS model is used. The network size is fixed by the checkpoin
 ### 4.1 Files training writes
 
 ```text
-runs/<name>/
+<run folder>/
   config.json                  all arguments, devices, environment, derived plan        (at start)
   run_params.txt               the parameter block printed before training              (at start)
   train_log.csv                one row per epoch                                        (each epoch)
-  val_metrics_per_file.csv     one row per validation file and validated epoch          (each epoch)
+  val_metrics_per_file.csv     one row per validation pair and validated epoch          (each epoch)
   top_n.csv                    current ranking of the kept checkpoints                  (each epoch)
   checkpoints/
     best.pth                   FINAL MODEL: the rank-1 checkpoint
@@ -284,6 +330,7 @@ runs/<name>/
 ```
 
 If no trained epoch beats the starting model on the selection metric, `best.pth` is the `--init` model (epoch 0 takes part in the ranking).
+The evaluation commands in section 1.4 add `test_trained/`, `test_pretrained/` and `test_compare/` inside the run folder, each with an `inference.csv` and an HTML report.
 
 ### 4.2 Load the final model
 
@@ -295,7 +342,7 @@ import sys, torch
 sys.path.insert(0, "rnnoise/torch/rnnoise")        # the upstream checkout
 import rnnoise
 
-ckpt = torch.load("runs/<name>/checkpoints/best.pth", map_location="cpu", weights_only=False)
+ckpt = torch.load("<run folder>/checkpoints/best.pth", map_location="cpu", weights_only=False)
 model = rnnoise.RNNoise(*ckpt["model_args"], **ckpt["model_kwargs"])
 model.load_state_dict(ckpt["state_dict"])
 model.eval()
@@ -339,40 +386,20 @@ The trained model is better than the pretrained one when PESQ, STOI, fwSegSNR an
 ## 5. Parameters
 
 Level: **Basic** = always shown, **Advanced** = after "Show advanced options", **Expert** = rarely changed. A hidden setting keeps its default.
+`--dataset` and `--output` are set by ML-Studio (the dataset picked in the flow, and the run folder).
 
-### 5.1 `scripts/build_dataset.py` (data)
-
-| Name | What it does | Default | Allowed values | Level / depends on |
-| --- | --- | --- | --- | --- |
-| `--speech-dir` | folder of clean speech (repeatable) | required | existing folder | Basic |
-| `--noise-dir` | folder of noise-only audio (repeatable) | required | existing folder | Basic |
-| `--out` | dataset folder to create | required | new folder (or use `--overwrite`) | Basic |
-| `--split-by` | how speech is split | `file` | `file`, `speaker` | Basic |
-| `--train-sequences` | number of 20 s training mixtures | 1000 | int >= 1 | Basic |
-| `--val-sequences` | number of 20 s validation mixtures (0 = none) | 100 | int >= 0 | Basic |
-| `--val-ratio` | share of files (or speakers) for validation | 0.15 | float 0 to <1 | Advanced |
-| `--test-ratio` | share for test | 0.15 | float 0 to <1 (val + test < 1) | Advanced |
-| `--seed` | split and mix seed | 1234 | int | Advanced |
-| `--mix-snrs` | SNRs of the val/test pairs, dB | 0 5 10 15 | list of floats | Advanced |
-| `--fg-noise-dir` | transient-noise folder (repeatable) | none | existing folder | Advanced |
-| `--jobs` | parallel `dump_features` processes | min(8, CPU count) | int >= 1 | Expert |
-| `--rir-list` | text file of room impulse response paths | none | file | Expert |
-| `--skip-features` | only split, convert and make the pairs | off | flag | Expert |
-| `--overwrite` | replace an existing `--out` folder | off | flag | Expert |
-| `--rnnoise-dir` | upstream checkout | `./rnnoise` or `$RNNOISE` | folder | Expert |
-
-### 5.2 `scripts/train.py` (training)
+### 5.1 `scripts/train.py` (training)
 
 | Name | What it does | Default | Allowed values | Level / depends on |
 | --- | --- | --- | --- | --- |
-| `--dataset` | built dataset folder; sets the three paths below | none | folder from `build_dataset.py` | Basic |
-| `--output` | run folder (must be new unless `--resume`) | required | path | Basic |
+| `--dataset` | dataset folder picked in the flow (section 2) | none | folder with the layout of section 2.2 | set by ML-Studio |
+| `--output` | run folder (must be new unless `--resume`) | required | path | set by ML-Studio |
 | `--init` | starting weights | `pretrained` | `pretrained`, a `.pth` path, `none` | Basic |
 | `--epochs` | number of the last epoch | 10 | int >= 1 | Basic |
-| `--batch-size` | sequences per GPU per step | 16 | int >= 1; **sequences / number of GPUs must be at least this** | Basic |
+| `--batch-size` | sequences per GPU per step | 16 | int >= 1; **training sequences / number of GPUs must be at least this** | Basic |
 | `--lr` | starting learning rate | 1e-4 (fine-tune). Use 1e-3 with `--init none` | float > 0 | Basic |
 | `--gpus` | devices | `auto` | `auto`, `all`, `cpu`, or list such as `0` or `0,1` | Basic |
-| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic |
+| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic; needs `val/mixes.csv` |
 | `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr`, `dnsmos_sig`, `dnsmos_bak`, `dnsmos_ovrl` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
 | `--top-n` | best checkpoints to keep | 3 | int >= 1 | Advanced |
 | `--last-n` | newest epochs to keep in `checkpoints/last_n/` (1 = `last.pth` only) | 1 | int >= 1 | Advanced |
@@ -388,20 +415,20 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--no-baseline` | skip the epoch-0 validation of `--init` | off | flag | Expert |
 | `--save-val-audio` | keep denoised val audio for every validated epoch | off | flag | Expert |
 | `--no-plots` | skip `train_report.html` | off | flag | Expert |
-| `--sequence-length` | frames per training item | 2000 | int >= 1 | Expert |
+| `--sequence-length` | frames per training item | 2000 | int >= 1 | Expert; keep 2000 unless the features were made for another length |
 | `--cond-size`, `--gru-size` | network widths | from `--init` (128, 384) | int | Expert; change only with `--init none` |
-| `--train-features`, `--val-features`, `--val-mixes` | explicit file paths instead of `--dataset` | derived from `--dataset` | files | Expert |
+| `--train-features`, `--val-features`, `--val-mixes` | explicit file paths instead of the paths derived from `--dataset` | derived from `--dataset` | files | Expert |
 | `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only with the `dnsmos` metric |
 | `--rnnoise-dir` | upstream checkout | `./rnnoise` or `$RNNOISE` | folder | Expert |
 
-### 5.3 `scripts/infer.py` (evaluation and inference)
+### 5.2 `scripts/infer.py` (evaluation and inference)
 
 | Name | What it does | Default | Allowed values | Level / depends on |
 | --- | --- | --- | --- | --- |
 | `--model` | model to use | required | `pretrained`, a `.pth` path, or a folder with `rnnoise_data.c/.h` | Basic |
 | `--input` | one audio file or a folder | required | path | Basic |
 | `--output` | output folder (or `.wav` path for one file) | required | path | Basic |
-| `--clean-dir` | clean references with the same file names | none | folder | Basic; needed for pesq, stoi, si_sdr, fwsegsnr |
+| `--clean-dir` | clean references with the same file names | none | folder (`$DATASET/test/mixes/clean`) | Basic; needed for pesq, stoi, si_sdr, fwsegsnr |
 | `--metrics` | metrics to compute | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic |
 | `--plots` | write `analysis/inference_report.html` | off | flag | Basic |
 | `--plot-best` | waveform and spectrogram plots for the N files that improved most | 2 | int >= 0 | Advanced; only with `--plots` |
@@ -413,33 +440,44 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only with `dnsmos` |
 | `--rnnoise-dir`, `--cache-dir` | upstream checkout, compiled-model cache | `./rnnoise`, `./.cache` | folders | Expert |
 
+### 5.3 `scripts/plot_run.py` and `scripts/plot_inference.py --compare` (analysis)
+
+| Name | What it does | Default | Allowed values | Level |
+| --- | --- | --- | --- | --- |
+| `plot_run.py <run>` | build `train_report.html` for a run folder | required | run folder | Basic |
+| `plot_run.py --out` | output folder | `<run>/analysis` | path | Expert |
+| `plot_inference.py --compare` | compare several inference folders or `inference.csv` files | | one or more paths | Basic |
+| `plot_inference.py --labels` | names of the compared runs | folder names | one name per run | Advanced |
+| `plot_inference.py --out` | folder for `compare_report.html` | required | path | Basic |
+
 ---
 
 ## 6. Tests to run after integration
 
+All tests use a ready dataset from the data dashboard. A dataset for the smoke test needs all four parts of section 2.6.
+
 ### 6.1 Smoke test
 
-Small public sample dataset (needs network). Time: building 1,000 training sequences took about 40 s with 8 processes (100 sequences took 3.9 s); training is a few seconds per epoch plus about 10 s per validation, so the whole smoke test takes a few minutes.
+Use a small dataset with these properties: 100 to 1,000 training sequences, 20 to 100 validation sequences, at least 4 validation pairs and 4 test pairs. Then:
 
 ```bash
-python3 scripts/download_small_dataset.py --root .
-python3 scripts/build_dataset.py --speech-dir data/raw/online/speech --noise-dir data/raw/online/noise \
-  --out data/dataset/online_v1 --train-sequences 1000 --val-sequences 100
-python3 scripts/train.py --dataset data/dataset/online_v1 --output runs/smoke \
+python3 scripts/train.py --dataset "$DATASET" --output "$RUN" \
   --gpus 0,1 --epochs 1 --val-metrics pesq --val-max-files 4
 ```
 
+(use `--gpus 0` on a 1-GPU machine, and `--batch-size 8` if the dataset has about 100 training sequences).
+
+Time: training is a few seconds per epoch plus about 10 s per validation (the denoiser is compiled each time), so the smoke test takes a few minutes.
+
 Pass when all of these hold:
-- The dataset build prints `dataset ready` and `features/train.f32` is exactly 784,000,000 bytes (1,000 sequences x 2000 x 98 x 4) and `features/val.f32` is 78,400,000 bytes.
-- Training prints the parameter block, validates epoch 0 (the pretrained model) and then epoch 1, and ends with `done. run folder: ...`.
-- `runs/smoke/` has `checkpoints/best.pth`, `checkpoints/last.pth`, `train_log.csv`, `top_n.csv`, `config.json`, `run_params.txt` and `analysis/train_report.html`.
+- The parameter block prints, epoch 0 (the pretrained model) is validated, then epoch 1, and the run ends with `done. run folder: ...`.
+- `$RUN` has `checkpoints/best.pth`, `checkpoints/last.pth`, `train_log.csv`, `top_n.csv`, `config.json`, `run_params.txt` and `analysis/train_report.html`.
 - After 1 epoch `val_loss` is expected to be below the epoch-0 `val_loss`, and `pesq` at least the epoch-0 value minus 0.1.
 
-Values seen on this data (2 x L4):
-- Example output shown in README section 9.1 (`online_v1`, batch 16, 2 GPUs): epoch 0 `val_loss` 0.1687 and PESQ 2.58; epoch 1 `train_loss` 0.0874, `val_loss` 0.1188, PESQ 2.64. Treat it as the expected size of the numbers, not as an exact target (a few val pairs, random mixes, GPU non-determinism); allow a margin of 0.1 PESQ.
-- 30 epochs on the same dataset: `train_loss` 0.050 at the end, `val_loss` flat at about 0.082 to 0.083, PESQ peaking near epoch 8 to 9 at about 2.57. This is the expected shape: early plateau, because the data set is small.
-
-A second, even smaller check was run during development with 5 speech and 8 noise files, `--train-sequences 100 --val-sequences 20`, `--epochs 15 --batch-size 8`, 2 x L4: 6 steps per epoch, end-of-run `val_loss` 0.089, PESQ 2.34, STOI 0.915, SI-SDR 12.4 dB (SI-SDRi 4.9 dB) on 4 val pairs.
+Values seen on 2 x L4 (use them for the size of the numbers, not as exact targets, because the mixes are random and GPU runs are not bit-identical):
+- Example output shown in README section 9.1 (a 1,000-sequence set, batch 16, 2 GPUs): epoch 0 `val_loss` 0.1687 and PESQ 2.58; epoch 1 `train_loss` 0.0874, `val_loss` 0.1188, PESQ 2.64.
+- 30 epochs on that kind of small set: `train_loss` 0.050 at the end, `val_loss` flat at about 0.082 to 0.083, PESQ peaking near epoch 8 to 9 at about 2.57. This is the expected shape: an early plateau, because the data set is small.
+- A 100-sequence dataset, `--epochs 15 --batch-size 8`, 2 x L4: 6 steps per epoch, end of run `val_loss` 0.089, PESQ 2.34, STOI 0.915, SI-SDR 12.4 dB (SI-SDRi 4.9 dB) on 4 val pairs.
 
 ### 6.2 Cases that must work
 
@@ -447,17 +485,18 @@ A second, even smaller check was run during development with 5 speech and 8 nois
 | --- | --- |
 | Fine-tune the pretrained model | `--init pretrained` (default), `--lr 1e-4` |
 | Train from random weights | `--init none --lr 1e-3` |
-| Continue from an earlier run's weights | `--init runs/<name>/checkpoints/best.pth` |
+| Continue from an earlier run's weights | `--init <run>/checkpoints/best.pth` |
 | Sparsity options | `--sparsity keep`, `schedule`, `none` |
 | 1 GPU | `--gpus 0` |
 | Multi-GPU (DDP) | `--gpus 0,1` or `--gpus all` |
 | CPU | `--gpus cpu` (tiny dataset only) |
-| Resume from a checkpoint | `--resume runs/<name>/checkpoints/last.pth --epochs <larger number>` and also from a file in `checkpoints/last_n/` |
+| Resume from a checkpoint | `--resume <run>/checkpoints/last.pth --epochs <larger number>`, and also from a file in `checkpoints/last_n/` |
 | Top-N and last-N checkpoints | `--top-n 3 --last-n 2`; check `top_n.csv` and `checkpoints/last_n/` |
-| Speaker-aware split | `build_dataset.py --split-by speaker`; the log shows speakers per split and `manifest.csv` has one split per speaker |
+| Datasets with fewer parts | `train.f32` only (ranked by `train_loss`); with `val.f32` (`--select-metric val_loss`); without `test/` (training works, evaluation is not offered) |
+| Dataset check | the check in section 2.7 prints the right numbers and catches a missing file |
 | Evaluate a trained model | the evaluation commands in section 1.4; compare with `--model pretrained` |
 | Load the final model and predict | the Python snippet in section 4.2, and `infer.py --model best.pth` on one file |
-| Reports | `analysis/train_report.html` is written after training; `inference_report.html` with `--plots` |
+| Analysis | `analysis/train_report.html` is written after training and by `plot_run.py`; `inference_report.html` with `--plots`; `compare_report.html` with `--compare` |
 
 LoRA and other fine-tuning methods do not apply: the whole network (2.9 M weights) is always trained.
 
@@ -465,24 +504,23 @@ LoRA and other fine-tuning methods do not apply: the whole network (2.9 M weight
 
 | Item | Value |
 | --- | --- |
-| Config | `online_v1` or a 5 + 8 file set, 100 to 1,000 training sequences, `--batch-size 8` to 16, 2 x L4, fp32 |
-| Training speed | about 6.7 steps per second (batch 8 per GPU on 2 x L4, 6 steps per epoch, 100 sequences) |
+| Config | a 100-sequence dataset, `--batch-size 8`, 2 x L4, fp32 |
+| Training speed | about 6.7 steps per second (6 steps per epoch) |
 | Validation cost | every validated epoch exports and compiles a denoiser (about 10 s) and scores all val pairs, so validation takes longer than the training steps on a small dataset |
 | GPU memory | **TODO(measure)** |
 | Total time for a stated config | **TODO(measure)** |
 
 ### 6.4 Known limits
 
-- `--batch-size` x number of GPUs must not exceed the number of training sequences, otherwise there are 0 steps per epoch and training stops (`train.py` prints a warning first). Lower `--batch-size` or build more sequences.
+- `--batch-size` x number of GPUs must not exceed the number of training sequences, otherwise there are 0 steps per epoch and training stops (`train.py` prints a warning first). Lower `--batch-size` or use a dataset with more sequences.
 - `--output` must be a new folder unless `--resume` is given.
-- `--val-metrics` needs clean/noisy pairs (`val/mixes.csv`); `--select-metric` must be one of the requested metrics.
+- `--val-metrics` needs `val/mixes.csv`; `--select-metric` must be one of the requested metrics (`val_loss` needs `features/val.f32`).
+- Features must be in the 98-value RNNoise layout (section 2.3); a different layout is not detected and gives a useless model.
 - Audio is always 48 kHz mono 16-bit inside the model. Input of any rate is converted; a lower-rate source has no content above its own limit.
-- Needs Python 3.10 to 3.11 and `numpy<2`.
+- Needs Python 3.9 to 3.11 and `numpy<2`.
 - `torch==2.5.1` with CUDA 12.1 does not support compute capability 10.0 or 12.0 (B200, RTX PRO 6000).
-- The speaker split reads speakers only from names like `tef_01033_<number>.wav`; other names fall back to a split by file.
-- Raw PCM input is not read by `build_dataset.py`; convert it to WAV first.
 - Validation and inference compile C code with `gcc` at first use of a checkpoint (about 10 s each).
-- Fine-tuning on very few speakers or a few noise types overfits early. The report's "Findings" section points this out.
+- Training on very few speakers or a few noise types overfits early. The report's "Findings" section points this out.
 - The DNSMOS metric needs `onnxruntime==1.19.2` and the ONNX file, both optional.
 - Checkpoints are saved as pickled dictionaries; `torch.load(..., weights_only=False)` is required with newer PyTorch versions.
 
@@ -494,7 +532,7 @@ Two values above are not measured yet. They can be filled in from one real run:
 # in a second terminal while train.py runs: peak GPU memory per GPU
 nvidia-smi --query-gpu=index,name,memory.used --format=csv -l 5
 # total time: the "[epoch N]" lines and the epoch_seconds and val_seconds columns of train_log.csv
-column -s, -t < runs/<run name>/train_log.csv | less -S
+column -s, -t < "$RUN/train_log.csv" | less -S
 ```
 
-Record the GPU model, `--batch-size`, `--gpus`, number of sequences, and the peak `memory.used` and the total time for the run.
+Record the GPU model, `--batch-size`, `--gpus`, number of sequences, the peak `memory.used` and the total time for the run.
