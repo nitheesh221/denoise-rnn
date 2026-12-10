@@ -81,6 +81,9 @@ def parse_args() -> argparse.Namespace:
                      help="keep the N most recent epochs in checkpoints/last_n/ (with optimizer state, usable by --resume); "
                           "last.pth is always the newest. 1 = last.pth only (default)")
     val.add_argument("--no-plots", action="store_true", help="skip train_report.html (analysis plots and report) written at the end of training")
+    val.add_argument("--patience", type=int, default=0,
+                     help="stop training when the best checkpoint has not changed for N validated epochs (0 = off, train every epoch). "
+                          "Needs a validation metric in --select-metric, not train_loss")
     val.add_argument("--resume", type=Path, help="continue from <run>/checkpoints/last.pth")
     val.add_argument("--rnnoise-dir", type=Path, default=rt.default_rnnoise_dir())
     return p.parse_args()
@@ -117,6 +120,10 @@ def resolve_args(args: argparse.Namespace) -> None:
              "dnsmos_sig": "dnsmos", "dnsmos_bak": "dnsmos", "dnsmos_ovrl": "dnsmos"}
     if args.select_metric in needs and needs[args.select_metric] not in args.metrics:
         sys.exit(f"--select-metric {args.select_metric} needs '{needs[args.select_metric]}' in --val-metrics")
+    if args.patience < 0:
+        sys.exit("--patience must be 0 or more")
+    if args.patience > 0 and args.select_metric == "train_loss":
+        sys.exit("--patience needs a validation metric (--select-metric val_loss, pesq, ...). train_loss cannot show overfitting.")
     if args.select_metric == "val_loss" and args.val_features is None:
         sys.exit("--select-metric val_loss needs --val-features (or a dataset with features/val.f32)")
     if args.init == "pretrained":
@@ -323,6 +330,7 @@ def describe_run(args: argparse.Namespace, devices: list[str], env: dict, plan: 
             a("last-n", "last_n",
               "most recent epochs -> checkpoints/last_n/epoch_XXX.pth, last.pth = newest" if args.last_n > 1 else "(last.pth only)"),
             a("save every", "save_every", "(0 = off)"),
+            a("patience", "patience", "(0 = off, train every epoch)" if args.patience == 0 else "epochs without a new best before stopping"),
             ("analysis plots", "off (--no-plots)" if args.no_plots else "on: <output>/analysis/train_report.html at the end"),
         ]),
     ]
@@ -603,6 +611,13 @@ class CsvLog:
                 writer.writerow([fmt(row.get(c, "")) for c in self.columns])
 
 
+def should_stop(epoch: int, best_epoch: int | None, patience: int, val_every: int, last_epoch: int) -> bool:
+    """True when the best checkpoint is `patience` validated epochs old and training has not reached the last epoch."""
+    if patience <= 0 or best_epoch is None or epoch >= last_epoch:
+        return False
+    return epoch - best_epoch >= patience * val_every
+
+
 def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -> None:
     import torch
     import torch.distributed as dist
@@ -725,6 +740,7 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
     from tqdm import tqdm
 
     states = None
+    stopped_early = None
     for epoch in range(start_epoch, args.epochs + 1):
         if sampler is not None:
             sampler.set_epoch(epoch)
@@ -766,10 +782,25 @@ def worker(rank: int, args: argparse.Namespace, devices: list[str], port: int) -
                          "keeper": {"entries": keeper.entries}})
             torch.save(last, keeper.dir / "last.pth")
             last_keeper.record(epoch, keeper.dir / "last.pth")
+            best_epoch = keeper.entries[0]["epoch"] if keeper.entries else None
+            stop = should_stop(epoch, best_epoch, args.patience, args.val_every, args.epochs)
+            if stop:
+                print(f"early stop after epoch {epoch}: no new best {args.select_metric} since epoch {best_epoch} "
+                      f"({args.patience} validated epoch(s) without improvement)")
+        else:
+            stop = False
         if world > 1:
+            flag = torch.tensor([1.0 if stop else 0.0], device=device)
+            dist.broadcast(flag, src=0)
+            stop = bool(flag.item())
             dist.barrier()
+        if stop:
+            stopped_early = epoch
+            break
 
     if main_rank:
+        if stopped_early is not None:
+            print(f"\nstopped early at epoch {stopped_early} of {args.epochs} (--patience {args.patience})")
         print(f"\ndone. run folder: {args.output}")
         print(f"  best checkpoint: {keeper.dir / 'best.pth'}")
         print(f"  ranking:         {keeper.out_csv}")

@@ -412,6 +412,7 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--num-workers` | data-loader processes per GPU | 4 | int >= 0 | Advanced |
 | `--sparsity` | `keep` = keep the zero pattern of `--init`; `schedule` = upstream sparsity schedule; `none` = dense | `keep` | `keep`, `schedule`, `none` | Advanced |
 | `--save-every` | also keep every N-th epoch (0 = off) | 0 | int >= 0 | Expert |
+| `--patience` | stop when the best checkpoint has not changed for N validated epochs (0 = off) | 0 | int >= 0; needs a validation metric in `--select-metric`, not `train_loss` | Advanced |
 | `--no-baseline` | skip the epoch-0 validation of `--init` | off | flag | Expert |
 | `--save-val-audio` | keep denoised val audio for every validated epoch | off | flag | Expert |
 | `--no-plots` | skip `train_report.html` | off | flag | Expert |
@@ -492,6 +493,7 @@ Values seen on 2 x L4 (use them for the size of the numbers, not as exact target
 | CPU | `--gpus cpu` (tiny dataset only) |
 | Resume from a checkpoint | `--resume <run>/checkpoints/last.pth --epochs <larger number>`, and also from a file in `checkpoints/last_n/` |
 | Top-N and last-N checkpoints | `--top-n 3 --last-n 2`; check `top_n.csv` and `checkpoints/last_n/` |
+| Early stopping | `--patience 2`: training stops after 2 validated epochs without a new best, the log prints `early stop after epoch E` and `stopped early at epoch E of N` |
 | Datasets with fewer parts | `train.f32` only (ranked by `train_loss`); with `val.f32` (`--select-metric val_loss`); without `test/` (training works, evaluation is not offered) |
 | Dataset check | the check in section 2.7 prints the right numbers and catches a missing file |
 | Evaluate a trained model | the evaluation commands in section 1.4; compare with `--model pretrained` |

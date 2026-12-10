@@ -588,6 +588,7 @@ done. run folder: .../runs/online_v1_ft
 | `--top-n N` | 3 | How many best checkpoints to keep |
 | `--last-n N` | 1 | Also keep the N most recent epochs in `checkpoints/last_n/`, whatever their score. `last.pth` is always the newest. 1 = `last.pth` only |
 | `--save-every N` | 0 | Also keep every N-th epoch, whatever its rank |
+| `--patience N` | 0 | Stop training when the best checkpoint has not changed for N validated epochs (0 = off, train every epoch). Needs a validation metric, not `train_loss`. Section 9.4 explains what it does and does not do |
 | `--no-plots` | off | Do not write `analysis/train_report.html` at the end (section 9.8) |
 | `--dnsmos-onnx` | `models/dnsmos/sig_bak_ovr.onnx` | DNSMOS model, only for `dnsmos` |
 
@@ -603,6 +604,8 @@ done. run folder: .../runs/online_v1_ft
 | `auto` | | `pesq` if requested, else the first requested metric, else `val_loss`, else `train_loss` |
 
 Epoch 0 takes part in the ranking. If no trained epoch beats the pretrained model, rank 1 is epoch 0 and `best.pth` is the pretrained weights.
+
+**Early stopping (`--patience N`).** When the best checkpoint has not changed for N validated epochs, training stops, and the log says `early stop after epoch E`. Use it with a validation metric (`--select-metric val_loss`, `pesq`, ...). It is off by default. It saves time on long runs, but it does not change the model you get: `best.pth` is the same checkpoint either way. It does not reduce overfitting by itself. To reduce overfitting, use more varied training data, fewer epochs or a smaller `--lr`, and keep the pretrained starting point.
 
 ### 9.5 Outputs: where the checkpoints are
 
@@ -666,6 +669,7 @@ Each checkpoint is a normal upstream-format `.pth` (`model_args`, `model_kwargs`
 | **Validation and checkpoints** | | Section 9.4 |
 | `--output DIR` | required | Run folder. Must be new unless `--resume` is given |
 | `--resume FILE` | | `<run>/checkpoints/last.pth` (section 14) |
+| `--patience N` | 0 | Early stop after N validated epochs without a new best (section 9.4) |
 | `--rnnoise-dir` | `./rnnoise` | Upstream checkout |
 
 Every hyperparameter is explained in section 10.

@@ -388,6 +388,7 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--num-workers` | data-loader processes per GPU | 4 | int >= 0 | Advanced |
 | `--sparsity` | `keep` = keep the zero pattern of `--init`; `schedule` = upstream sparsity schedule; `none` = dense | `keep` | `keep`, `schedule`, `none` | Advanced |
 | `--save-every` | also keep every N-th epoch (0 = off) | 0 | int >= 0 | Expert |
+| `--patience` | stop when the best checkpoint has not changed for N validated epochs (0 = off) | 0 | int >= 0; needs a validation metric in `--select-metric`, not `train_loss` | Advanced |
 | `--no-baseline` | skip the epoch-0 validation of `--init` | off | flag | Expert |
 | `--save-val-audio` | keep denoised val audio for every validated epoch | off | flag | Expert |
 | `--no-plots` | skip `train_report.html` | off | flag | Expert |
@@ -457,6 +458,7 @@ A second, even smaller check was run during development with 5 speech and 8 nois
 | CPU | `--gpus cpu` (tiny dataset only) |
 | Resume from a checkpoint | `--resume runs/<name>/checkpoints/last.pth --epochs <larger number>` and also from a file in `checkpoints/last_n/` |
 | Top-N and last-N checkpoints | `--top-n 3 --last-n 2`; check `top_n.csv` and `checkpoints/last_n/` |
+| Early stopping | `--patience 2`: training stops after 2 validated epochs without a new best, the log prints `early stop after epoch E` and `stopped early at epoch E of N` |
 | Speaker-aware split | `build_dataset.py --split-by speaker`; the log shows speakers per split and `manifest.csv` has one split per speaker |
 | Evaluate a trained model | the evaluation commands in section 1.4; compare with `--model pretrained` |
 | Load the final model and predict | the Python snippet in section 4.2, and `infer.py --model best.pth` on one file |
