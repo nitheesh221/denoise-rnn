@@ -28,8 +28,6 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plot_inference as pi  # noqa: E402
 import rnnoise_metrics as rm  # noqa: E402
