@@ -427,6 +427,8 @@ It ends with `dataset ready: .../data/dataset/online_v1`. Do not start training 
 
 1. **Collect.** Lists every audio file under each `--speech-dir`, `--noise-dir`, and `--fg-noise-dir`, including sub-folders.
 2. **Split by file.** Sorts the speech files and shuffles them with `--seed`. The first part goes to train, the next `--val-ratio` to val, and the last `--test-ratio` to test. Noise is split the same way with `--seed + 1`. A file is never cut into pieces, so no recording appears in two splits. With 3 or more files each split gets at least one. Foreground noise is train-only.
+
+   **Split by speaker (`--split-by speaker`).** Speech is split by whole speaker instead of by file, so the voices in val and test never appear in training. The speaker comes from the file name: `tef_01033_00007107192.wav` belongs to speaker `tef_01033`, and the letters before the number (`tef`, `tem`) are its group. Each group is split on its own, so val and test get both male and female speakers. A file name that does not match counts as its own speaker. Use it whenever you have speaker ids and a modest number of speakers. Noise is always split by file.
 3. **Convert and copy.** Decodes each file to 48 kHz mono and writes it to `<out>/<split>/<kind>/<name>.wav`. Duplicate names get `_2`, `_3`. Each file gets a row in `manifest.csv`.
 4. **Concatenate to PCM.** Joins all train speech into `pcm/train_speech.pcm`, all train noise into `pcm/train_noise.pcm`, and the same for val. This is the raw 16-bit 48 kHz format `dump_features` reads. Files shorter than 21 s in total are repeated, because `dump_features` reads 20 s windows. Without foreground noise, the noise PCM is copied as `*_fg_noise.pcm`.
 5. **Clean/noisy pairs for val and test.** Each speech file of the split is paired with a noise file of the same split (first speech with first noise, second with second, and so on, wrapping around). The pair is mixed at every SNR in `--mix-snrs`. The noise segment is a random crop, scaled so that clean power ÷ noise power equals the SNR. Both files are scaled down together if the mix would clip. Pairs are saved with the same file name under `mixes/clean/` and `mixes/noisy/` and listed in `mixes.csv`.
@@ -441,7 +443,7 @@ It ends with `dataset ready: .../data/dataset/online_v1`. Do not start training 
 
 ```text
 data/dataset/online_v1/
-  manifest.csv                 every source file: kind, split, name, file, source, duration_s
+  manifest.csv                 every source file: kind, split, name, speaker, file, source, duration_s
   dataset.json                 summary: counts, seconds, pcm, mixes, features, arguments
   train/speech/  train/noise/  train/fg_noise/        48 kHz copies of the train files
   val/speech/    val/noise/                           48 kHz copies of the val files
@@ -465,6 +467,7 @@ data/dataset/online_v1/
 | `--out DIR` | required | Dataset folder to create |
 | `--val-ratio` | 0.15 | Fraction of files for validation |
 | `--test-ratio` | 0.15 | Fraction of files for test |
+| `--split-by` | `file` | `file`, or `speaker` to split speech by whole speakers (names like `tef_01033_0001.wav`, split per group such as male and female) |
 | `--seed` | 1234 | Same seed gives the same split and the same pairs |
 | `--train-sequences` | 1000 | Number of 20 s training sequences (0.78 MB each) |
 | `--val-sequences` | 100 | Number of 20 s validation sequences for `val_loss` (0 = none) |
