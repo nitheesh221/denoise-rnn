@@ -2,7 +2,9 @@
 """Turn folders of clean speech and noise into an RNNoise training dataset.
 
 Splits files (not audio segments) into train / val / test with a fixed seed,
-so no recording appears in two splits. Then writes:
+so no recording appears in two splits. With --split-by speaker, whole speakers
+are split instead (speaker ids come from names like tef_01033_0001.wav), so
+val and test voices never appear in training. Then writes:
 
   <out>/manifest.csv          every source file, its split, its duration
   <out>/dataset.json          counts, durations, arguments, feature sizes
@@ -25,6 +27,7 @@ import csv
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -81,6 +84,56 @@ def split_files(files: list[Path], val_ratio: float, test_ratio: float, seed: in
         "val": sorted(order[n_train : n_train + n_val]),
         "test": sorted(order[n_train + n_val :]),
     }
+
+
+SPEAKER_PATTERN = re.compile(r"^([A-Za-z]+)_(\d+)_\d+$")
+
+
+def speaker_of(path: Path) -> tuple[str, str]:
+    """(group, speaker) from names like tef_01033_00007107192: group 'tef', speaker 'tef_01033'.
+
+    A name that does not match counts as its own speaker, so it behaves like the split by file.
+    """
+    match = SPEAKER_PATTERN.match(path.stem)
+    if match:
+        return match.group(1), f"{match.group(1)}_{match.group(2)}"
+    return "", path.stem
+
+
+def group_counts(n: int, val_ratio: float, test_ratio: float) -> tuple[int, int]:
+    n_val, n_test = int(round(n * val_ratio)), int(round(n * test_ratio))
+    if n >= 3:
+        n_val = max(n_val, 1) if val_ratio > 0 else n_val
+        n_test = max(n_test, 1) if test_ratio > 0 else n_test
+    while n - n_val - n_test < 1 and n_val + n_test > 0:
+        if n_val >= n_test:
+            n_val -= 1
+        else:
+            n_test -= 1
+    return n_val, n_test
+
+
+def split_speakers(files: list[Path], val_ratio: float, test_ratio: float, seed: int) -> dict[str, list[Path]]:
+    """Whole speakers go to one split. Each group (for example male and female) is split on its own,
+    so every split gets speakers of every group that has enough speakers."""
+    speakers: dict[str, list[Path]] = {}
+    groups: dict[str, list[str]] = {}
+    for path in sorted(files, key=str):
+        group, speaker = speaker_of(path)
+        if speaker not in speakers:
+            groups.setdefault(group, []).append(speaker)
+        speakers.setdefault(speaker, []).append(path)
+    rng = random.Random(seed)
+    chosen: dict[str, list[str]] = {name: [] for name in SPLITS}
+    for group in sorted(groups):
+        names = sorted(groups[group])
+        rng.shuffle(names)
+        n_val, n_test = group_counts(len(names), val_ratio, test_ratio)
+        n_train = len(names) - n_val - n_test
+        chosen["train"] += names[:n_train]
+        chosen["val"] += names[n_train : n_train + n_val]
+        chosen["test"] += names[n_train + n_val :]
+    return {split: sorted(path for name in names for path in speakers[name]) for split, names in chosen.items()}
 
 
 def unique_name(path: Path, used: set[str]) -> str:
@@ -191,6 +244,9 @@ def main() -> None:
     parser.add_argument("--val-ratio", type=float, default=0.15, help="fraction of files for validation (default 0.15)")
     parser.add_argument("--test-ratio", type=float, default=0.15, help="fraction of files for test (default 0.15)")
     parser.add_argument("--seed", type=int, default=1234, help="split and mix seed (default 1234)")
+    parser.add_argument("--split-by", choices=["file", "speaker"], default="file",
+                        help="how speech is split: 'file' (default) or 'speaker' (whole speakers, from names like tef_01033_0001.wav, "
+                             "each group such as male and female split on its own). Noise is always split by file")
     parser.add_argument("--train-sequences", type=int, default=1000, help="20 s training mixtures to dump (default 1000)")
     parser.add_argument("--val-sequences", type=int, default=100, help="20 s validation mixtures to dump (default 100, 0 to skip)")
     parser.add_argument("--mix-snrs", type=float, nargs="+", default=[0.0, 5.0, 10.0, 15.0], help="SNRs in dB for val/test mixes")
@@ -214,7 +270,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     sources = {
-        "speech": split_files(gather(args.speech_dir, "speech"), args.val_ratio, args.test_ratio, args.seed),
+        "speech": (split_speakers if args.split_by == "speaker" else split_files)(gather(args.speech_dir, "speech"), args.val_ratio, args.test_ratio, args.seed),
         "noise": split_files(gather(args.noise_dir, "noise"), args.val_ratio, args.test_ratio, args.seed + 1),
     }
     if args.fg_noise_dir:
@@ -239,13 +295,14 @@ def main() -> None:
                 rt.write_wav(dest / f"{name}.wav", audio)
                 items.append((name, src, audio))
                 manifest_rows.append({
-                    "kind": kind, "split": split, "name": name,
+                    "kind": kind, "split": split, "name": name, "speaker": speaker_of(src)[1] if kind == "speech" else "",
                     "file": f"{split}/{kind}/{name}.wav", "source": str(src),
                     "duration_s": round(len(audio) / rt.SAMPLE_RATE, 3),
                 })
             loaded[kind][split] = items
             if items:
-                print(f"{split:5s} {kind:8s} {len(items):4d} files  {sum(len(a) for _, _, a in items) / rt.SAMPLE_RATE:8.1f} s")
+                who = f"  {len({speaker_of(src)[1] for _, src, _ in items})} speakers" if kind == "speech" and args.split_by == "speaker" else ""
+                print(f"{split:5s} {kind:8s} {len(items):4d} files  {sum(len(a) for _, _, a in items) / rt.SAMPLE_RATE:8.1f} s{who}")
 
     for kind in ("speech", "noise"):
         for split in ("train", "val") if args.val_ratio > 0 else ("train",):
@@ -253,7 +310,7 @@ def main() -> None:
                 sys.exit(f"the {split} split has no {kind} files. Add files or change the ratios.")
 
     with (out / "manifest.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["kind", "split", "name", "file", "source", "duration_s"])
+        writer = csv.DictWriter(handle, fieldnames=["kind", "split", "name", "speaker", "file", "source", "duration_s"])
         writer.writeheader()
         writer.writerows(manifest_rows)
 
@@ -298,6 +355,7 @@ def main() -> None:
     summary = {
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "args": {k: (str(v) if isinstance(v, Path) else [str(x) for x in v] if isinstance(v, list) and v and isinstance(v[0], Path) else v) for k, v in vars(args).items()},
+        "split_by": args.split_by,
         "counts": {kind: {split: len(loaded[kind][split]) for split in SPLITS} for kind in loaded},
         "seconds": {kind: {split: round(sum(len(a) for _, _, a in loaded[kind][split]) / rt.SAMPLE_RATE, 2) for split in SPLITS} for kind in loaded},
         "pcm": pcm_info,

@@ -225,8 +225,8 @@ rnnoise_train/                                 project folder (this repository)
     train.py                                   training                                     (section 9)
     infer.py                                   denoise one file or a folder, write a CSV    (section 12)
     evaluate.py                                score one file triple; --self-test           (section 13)
-    plot_run.py                                plots + report.md to analyse a training run  (section 9.8)
-    plot_inference.py                          plots for denoising results, and comparisons (section 12.8)
+    plot_run.py                                train_report.html to analyse a training run  (section 9.8)
+    plot_inference.py                          inference_report.html, and run comparisons   (section 12.8)
     rnnoise_tools.py                           helper: audio I/O, export, compile, denoise
     rnnoise_metrics.py                         helper: PESQ, STOI, SI-SDR, fwSegSNR, DNSMOS
     prepare_pcm.py, make_test_mix.py           optional manual utilities (not used by the steps)
@@ -266,8 +266,8 @@ rnnoise_train/                                 project folder (this repository)
 | 3 | `train.py` | a built dataset | `runs/<name>/` (checkpoints, logs) |
 | 4 | `infer.py` | a model + a file or folder | `outputs/<name>/` (denoised wavs, `inference.csv`) |
 | - | `evaluate.py` | one clean, noisy, denoised triple | printed scores, optional JSON |
-| - | `plot_run.py` | a run folder from `train.py` | `runs/<name>/analysis/` (plots and `report.md`) |
-| - | `plot_inference.py` | an `infer.py` output folder, or two of them | `<output>/analysis/` with `--plots`, or a comparison plot with `--compare` (section 12.8) |
+| - | `plot_run.py` | a run folder from `train.py` | `runs/<name>/analysis/train_report.html` (one file, plots embedded) |
+| - | `plot_inference.py` | an `infer.py` output folder, or two of them | `<output>/analysis/inference_report.html` with `infer.py --plots`, or `compare_report.html` with `--compare` (section 12.8) |
 
 Every script prints its full argument list with `python3 scripts/<script>.py --help`.
 
@@ -427,6 +427,8 @@ It ends with `dataset ready: .../data/dataset/online_v1`. Do not start training 
 
 1. **Collect.** Lists every audio file under each `--speech-dir`, `--noise-dir`, and `--fg-noise-dir`, including sub-folders.
 2. **Split by file.** Sorts the speech files and shuffles them with `--seed`. The first part goes to train, the next `--val-ratio` to val, and the last `--test-ratio` to test. Noise is split the same way with `--seed + 1`. A file is never cut into pieces, so no recording appears in two splits. With 3 or more files each split gets at least one. Foreground noise is train-only.
+
+   **Split by speaker (`--split-by speaker`).** Speech is split by whole speaker instead of by file, so the voices in val and test never appear in training. The speaker comes from the file name: `tef_01033_00007107192.wav` belongs to speaker `tef_01033`, and the letters before the number (`tef`, `tem`) are its group. Each group is split on its own, so val and test get both male and female speakers. A file name that does not match counts as its own speaker. Use it whenever you have speaker ids and a modest number of speakers. Noise is always split by file.
 3. **Convert and copy.** Decodes each file to 48 kHz mono and writes it to `<out>/<split>/<kind>/<name>.wav`. Duplicate names get `_2`, `_3`. Each file gets a row in `manifest.csv`.
 4. **Concatenate to PCM.** Joins all train speech into `pcm/train_speech.pcm`, all train noise into `pcm/train_noise.pcm`, and the same for val. This is the raw 16-bit 48 kHz format `dump_features` reads. Files shorter than 21 s in total are repeated, because `dump_features` reads 20 s windows. Without foreground noise, the noise PCM is copied as `*_fg_noise.pcm`.
 5. **Clean/noisy pairs for val and test.** Each speech file of the split is paired with a noise file of the same split (first speech with first noise, second with second, and so on, wrapping around). The pair is mixed at every SNR in `--mix-snrs`. The noise segment is a random crop, scaled so that clean power ÷ noise power equals the SNR. Both files are scaled down together if the mix would clip. Pairs are saved with the same file name under `mixes/clean/` and `mixes/noisy/` and listed in `mixes.csv`.
@@ -441,7 +443,7 @@ It ends with `dataset ready: .../data/dataset/online_v1`. Do not start training 
 
 ```text
 data/dataset/online_v1/
-  manifest.csv                 every source file: kind, split, name, file, source, duration_s
+  manifest.csv                 every source file: kind, split, name, speaker, file, source, duration_s
   dataset.json                 summary: counts, seconds, pcm, mixes, features, arguments
   train/speech/  train/noise/  train/fg_noise/        48 kHz copies of the train files
   val/speech/    val/noise/                           48 kHz copies of the val files
@@ -465,6 +467,7 @@ data/dataset/online_v1/
 | `--out DIR` | required | Dataset folder to create |
 | `--val-ratio` | 0.15 | Fraction of files for validation |
 | `--test-ratio` | 0.15 | Fraction of files for test |
+| `--split-by` | `file` | `file`, or `speaker` to split speech by whole speakers (names like `tef_01033_0001.wav`, split per group such as male and female) |
 | `--seed` | 1234 | Same seed gives the same split and the same pairs |
 | `--train-sequences` | 1000 | Number of 20 s training sequences (0.78 MB each) |
 | `--val-sequences` | 100 | Number of 20 s validation sequences for `val_loss` (0 = none) |
@@ -534,7 +537,7 @@ epoch 1/10: 100%|██████| 31/31 [..., loss=0.0874]
 done. run folder: .../runs/online_v1_ft
   best checkpoint: .../runs/online_v1_ft/checkpoints/best.pth
   ...
-  analysis:        .../runs/online_v1_ft/analysis/report.md
+  analysis:        .../runs/online_v1_ft/analysis/train_report.html
 ```
 
 ### 9.2 How training works
@@ -557,7 +560,7 @@ done. run folder: .../runs/online_v1_ft
    - If `--val-metrics` is set, the current weights are exported to C, a denoiser is compiled (about 10 s), and every val noisy file is denoised and scored against its clean file. The noisy file itself is also scored, as the baseline.
 7. **Top-N.** The epoch's `--select-metric` value is compared with the kept epochs. If it is in the top `--top-n`, it is saved as `epoch_XXX.pth`. A checkpoint that drops out of the top-N is deleted. `best.pth` is a copy of rank 1. `top_n.csv` is rewritten, `train_log.csv` and `val_metrics_per_file.csv` get new rows, and `last.pth` (with optimizer state) is overwritten.
 8. **Last-N.** With `--last-n N` (N above 1), a copy of `last.pth` is also stored as `checkpoints/last_n/epoch_XXX.pth` and only the N newest epochs are kept, whatever their score. This is independent of top-N, so you can compare the best epochs with the final ones, or resume from an earlier epoch.
-9. **At the end.** Plots and `analysis/report.md` are written (section 9.8).
+9. **At the end.** `analysis/train_report.html` is written (section 9.8).
 
 ### 9.3 Choosing GPUs
 
@@ -585,7 +588,7 @@ done. run folder: .../runs/online_v1_ft
 | `--top-n N` | 3 | How many best checkpoints to keep |
 | `--last-n N` | 1 | Also keep the N most recent epochs in `checkpoints/last_n/`, whatever their score. `last.pth` is always the newest. 1 = `last.pth` only |
 | `--save-every N` | 0 | Also keep every N-th epoch, whatever its rank |
-| `--no-plots` | off | Do not write the analysis plots and `report.md` at the end (section 9.8) |
+| `--no-plots` | off | Do not write `analysis/train_report.html` at the end (section 9.8) |
 | `--dnsmos-onnx` | `models/dnsmos/sig_bak_ovr.onnx` | DNSMOS model, only for `dnsmos` |
 
 `val_loss` is always computed when `features/val.f32` exists, even with `--val-metrics none`, because it is fast.
@@ -616,7 +619,7 @@ runs/online_v1_ft/
     last.pth                   latest epoch + optimizer state, for --resume
     last_n/epoch_XXX.pth       the N most recent epochs, only with --last-n N (N above 1)
   val_audio/epoch_XXX/*.wav    only with --save-val-audio
-  analysis/                    plots and report.md                                 (at the end, section 9.8)
+  analysis/train_report.html   the training report with all plots embedded         (at the end, section 9.8)
 ```
 
 Everything appears while training runs. Watch it from a second terminal:
@@ -687,24 +690,29 @@ Right after the arguments are checked, and before any GPU work starts, `train.py
 ==========================================================================
 ```
 
-### 9.8 Analysis plots and report (RCA)
+### 9.8 Analysis report (RCA)
 
-When training ends, `train.py` writes `runs/<name>/analysis/` (skip it with `--no-plots`). You can also run it yourself at any time, even while training is still going, because it only reads the run folder:
+When training ends, `train.py` writes one file, `runs/<name>/analysis/train_report.html` (skip it with `--no-plots`). Open it in any browser. It has no separate image files: every plot is embedded in the page, so you can copy or send the single file. You can also build it yourself at any time, even while training is still going, because it only reads the run folder:
 
 ```bash
 python3 scripts/plot_run.py runs/online_v1_ft
 ```
 
-| File | What it shows | Use it to find |
-| --- | --- | --- |
-| `01_loss.png` | Train and validation loss per epoch, the epoch-0 (`--init`) loss, the best checkpoint, the gap between the two curves; gain and VAD loss separately | Overfitting (validation loss rises while train loss falls), under-training (both still falling), a model worse than the starting point |
-| `02_metrics.png` | Every validation metric per epoch against the noisy input and the epoch-0 model | Whether quality still improves, and whether the best epoch is also best for the other metrics |
-| `03_lr_time.png` | Learning rate and seconds per epoch (training and validation) | A learning rate that decays too fast or too slow, slow validation |
-| `04_by_snr.png` | Metrics grouped by the input SNR of the validation pairs: noisy input, epoch 0, best, last | Conditions where the model is weak, for example 0 dB |
-| `05_per_file.png` | Change per validation file, best epoch against epoch 0, worst files at the top | Single files or speakers that get worse |
-| `report.md` | Run settings, epoch 0 / best / last table, the kept checkpoints (top-N and last-N), and automatic findings | A first diagnosis to check against the plots |
+The report has these parts:
 
-The findings in `report.md` are rule-based hints, not conclusions: whether the best epoch beat the `--init` model, a plateau (no gain over the last 20% of epochs), overfitting (validation loss lowest earlier than the last epoch while train loss still falls), a generalisation gap (validation loss above 1.3 times train loss), diverged or spiking loss, files and SNRs where the model got worse, and a small training set. Plots need `matplotlib` (listed in `requirements.txt`); if it is missing, training still finishes and prints how to install it.
+| Part | What it shows | Use it to find |
+| --- | --- | --- |
+| Run settings | The arguments, devices, number of sequences and steps, the project commit and the command | What exactly was run |
+| Result | Epoch 0 (the `--init` model), the best checkpoint and the last epoch side by side with the noisy-input scores | Whether training beat the starting point |
+| Checkpoints kept | The top-N ranking and the last-N files | Which checkpoint to use |
+| Findings | Rule-based hints, tagged ok, check or info | A first diagnosis to check against the plots |
+| Plot: loss | Train and validation loss per epoch, the epoch-0 loss, the best checkpoint, the gap between the curves; gain and VAD loss separately | Overfitting (validation loss rises while train loss falls), under-training (both still falling), a model worse than the starting point |
+| Plot: validation metrics | Every validation metric per epoch against the noisy input and the epoch-0 model | Whether quality still improves, and whether the best epoch is also best for the other metrics |
+| Plot: learning rate and time | Learning rate and seconds per epoch (training and validation) | A learning rate that decays too fast or too slow, slow validation |
+| Plot: metrics by SNR | Metrics grouped by the input SNR of the validation pairs: noisy input, epoch 0, best, last | Conditions where the model is weak, for example 0 dB |
+| Plot: per-file change | Change per validation file, best epoch against epoch 0, worst files at the top | Single files or speakers that get worse |
+
+The findings are rule-based hints, not conclusions: whether the best epoch beat the `--init` model, a plateau (no gain over the last 20% of epochs), overfitting (validation loss lowest earlier than the last epoch while train loss still falls), a generalisation gap (validation loss above 1.3 times train loss), diverged or spiking loss, files and SNRs where the model got worse, and a small training set. The report needs `matplotlib` (listed in `requirements.txt`); if it is missing, training still finishes and prints how to install it.
 
 ---
 
@@ -852,8 +860,9 @@ A `.pth` is exported and compiled once (about 10 s, printed), then cached in `.c
 | `--csv` | no | `<output>/inference.csv` | Where to write the results CSV |
 | `--rnnoise-dir` | no | `./rnnoise` | Upstream checkout |
 | `--cache-dir` | no | `./.cache` | Compiled-model cache |
-| `--plots` | no | off | Write waveform, spectrogram, per-file and per-SNR plots to `<output>/analysis/` (section 12.8). Needs matplotlib |
-| `--plot-max-files` | no | 4 | How many files get a waveform and spectrogram plot |
+| `--plots` | no | off | Write `<output>/analysis/inference_report.html` with waveform, spectrogram, per-file and per-SNR plots (section 12.8). Needs matplotlib |
+| `--plot-best` | no | 2 | Waveform and spectrogram plots for the N files that improved most (section 12.8) |
+| `--plot-worst` | no | 2 | Waveform and spectrogram plots for the N files that improved least or got worse |
 | `--plot-seconds` | no | 10 | Seconds of each file shown in the waveform and spectrogram plots |
 
 ### 12.3 Single file or folder
@@ -926,9 +935,9 @@ python3 scripts/evaluate.py --clean clean.wav --noisy noisy.wav --enhanced denoi
 | `--json-out` | Also save the scores as JSON |
 | `--self-test` | Check that the metric code works on a synthetic signal |
 
-### 12.8 Plots
+### 12.8 Inference report
 
-Add `--plots` to `infer.py` to write plots next to the outputs, in `<output>/analysis/`:
+Add `--plots` to `infer.py` to write one file, `<output>/analysis/inference_report.html`, next to the outputs. Open it in any browser. Every plot is embedded in the page, so there are no separate image files.
 
 ```bash
 python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
@@ -936,18 +945,21 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
   --output outputs/test_best --metrics pesq,stoi,si_sdr,fwsegsnr --plots
 ```
 
-| File | Needs | What it shows |
+| Part | Needs | What it shows |
 | --- | --- | --- |
-| `waveform_01_<name>.png` ... | nothing (works for your own recordings) | For the first `--plot-max-files` files, the first `--plot-seconds` seconds: noisy input, denoised output, and the removed part (noisy minus denoised) as waveforms, then the spectrograms of the noisy input and the denoised output |
-| `per_file_metrics.png` | `--clean-dir` and `--metrics` | Each metric for every file, noisy input against denoised. Shows where the model helps and where it makes a file worse |
-| `metrics_by_snr.png` | `--clean-dir`, and file names that contain `snr<dB>` | Mean of each metric per input SNR, noisy against denoised, with the spread across files. Test-pair names from section 8 contain the SNR |
+| Run and summary | `--metrics` (and `--clean-dir` for the reference metrics) | The model, input, number of files, speed, and a table of the mean of each metric for the noisy input and the denoised output |
+| Waveform and spectrogram, one block per chosen file | `--clean-dir` and `--metrics` to choose the files; the plots themselves need nothing | For the `--plot-worst` worst and the `--plot-best` best files (worst first), the first `--plot-seconds` seconds: noisy input, denoised output, and the removed part (noisy minus denoised) as waveforms, then the spectrograms of the noisy input and the denoised output. Each block is labelled with its rank and score change, for example `worst #1 (PESQ -0.103)` |
+| Per-file metrics | `--clean-dir` and `--metrics` | Each metric for every file, noisy input against denoised. Shows where the model helps and where it makes a file worse |
+| Metrics by input SNR | `--clean-dir`, and file names that contain `snr<dB>` | Mean of each metric per input SNR, noisy against denoised, with the spread across files. Test-pair names from section 8 contain the SNR |
 
-Reading the plots:
+A part that cannot be built is replaced by a short note that says what is missing. The report also lists how to read the plots:
 - **Waveform:** the denoised output should follow the speech, and the removed part should look like noise. If the removed part has the shape of speech, the model is cutting speech.
 - **Spectrogram:** noise shows as energy in gaps between words. It should be lower in the denoised output, and the speech bands should stay.
 - **Per-file and per-SNR:** the denoised bars should be higher than the noisy ones. Files where the denoised bar is lower are the cases to listen to.
 
-The waveform and spectrogram plots show only the first `--plot-seconds` of each file, to keep the images readable. The scores use the full file.
+**Which files get waveform and spectrogram plots.** Files are ranked by the change of one score, denoised minus noisy input: PESQ, or the first of SI-SDR, STOI, fwSegSNR, DNSMOS OVRL that is available. The defaults show the 2 worst and the 2 best files (`--plot-worst 2 --plot-best 2`). Set a flag to 0 to skip that group, or raise it for more. With fewer files than requested, each file is shown once. Without scores (no `--clean-dir` and `--metrics`) there is nothing to rank by, so the first files are plotted instead and the report says so. The per-file and per-SNR plots always cover every file.
+
+The waveform and spectrogram plots show only the first `--plot-seconds` of each file, to keep the page small. The scores use the full file.
 
 To compare the pretrained and trained models side by side, run `plot_inference.py` on two output folders that were both made with `--metrics`:
 
@@ -956,7 +968,7 @@ python3 scripts/plot_inference.py --compare outputs/test_pretrained outputs/test
   --labels pretrained trained --out outputs/compare
 ```
 
-This writes `outputs/compare/compare_metrics.png`, with the mean of each metric for the noisy input and both runs. Run both models on the same test pairs, or the bars are not comparable.
+This writes `outputs/compare/compare_report.html`, with a table and a chart of the mean of each metric for the noisy input and both runs. Run both models on the same test pairs, or the numbers are not comparable.
 
 Plots need matplotlib, which is listed in `requirements.txt`. If it is missing, `infer.py --plots` stops before processing any file and prints the install command.
 

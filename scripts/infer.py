@@ -13,7 +13,7 @@
         --input data/dataset/online_v1/test/mixes/noisy --clean-dir data/dataset/online_v1/test/mixes/clean \\
         --output outputs/test_best --metrics all
 
-    # same, plus plots in outputs/test_best/analysis/ (see scripts/plot_inference.py)
+    # same, plus outputs/test_best/analysis/inference_report.html with the plots (see scripts/plot_inference.py)
     python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \\
         --input data/dataset/online_v1/test/mixes/noisy --clean-dir data/dataset/online_v1/test/mixes/clean \\
         --output outputs/test_best --metrics all --plots
@@ -63,8 +63,9 @@ def main() -> None:
     parser.add_argument("--csv", type=Path, help="results CSV (default <output>/inference.csv)")
     parser.add_argument("--rnnoise-dir", type=Path, default=rt.default_rnnoise_dir())
     parser.add_argument("--cache-dir", type=Path, default=rt.default_cache_dir())
-    parser.add_argument("--plots", action="store_true", help="write waveform, spectrogram, per-file and per-SNR plots to <output>/analysis/")
-    parser.add_argument("--plot-max-files", type=int, default=4, help="files shown as waveform and spectrogram plots (default 4)")
+    parser.add_argument("--plots", action="store_true", help="write <output>/analysis/inference_report.html with waveform, spectrogram, per-file and per-SNR plots")
+    parser.add_argument("--plot-best", type=int, default=2, help="waveform and spectrogram plots for the N files that improved most (default 2)")
+    parser.add_argument("--plot-worst", type=int, default=2, help="waveform and spectrogram plots for the N files that improved least or got worse (default 2)")
     parser.add_argument("--plot-seconds", type=float, default=10.0, help="seconds of each file shown in the waveform plots (default 10)")
     args = parser.parse_args()
 
@@ -75,6 +76,8 @@ def main() -> None:
         sys.exit(f"--input not found: {args.input}")
     if args.plots:
         pi.check_matplotlib()
+        if args.plot_best < 0 or args.plot_worst < 0:
+            sys.exit("--plot-best and --plot-worst must be 0 or more")
     if args.clean_dir is not None and not args.clean_dir.is_dir():
         sys.exit(f"--clean-dir not found: {args.clean_dir}")
     reference = [m for m in metrics if rm.METRICS[m].needs_reference]
@@ -102,7 +105,7 @@ def main() -> None:
     columns = ["input", "output", "clean", "model", "input_rate", "duration_s", "process_s", "realtime_factor"]
     columns += metric_cols + [f"{c}_input" for c in metric_cols] + (["si_sdri"] if "si_sdr" in metrics else [])
     rows = []
-    samples: list[tuple[str, np.ndarray, np.ndarray]] = []
+    keeper = pi.SampleKeeper(args.plot_best, args.plot_worst)
     print(f"model: {description}")
     print(f"{len(files)} file(s) -> {out_root}")
     for index, (src, dst) in enumerate(zip(files, targets), start=1):
@@ -135,8 +138,8 @@ def main() -> None:
             if "si_sdr" in scores and "si_sdr" in base:
                 row["si_sdri"] = scores["si_sdr"] - base["si_sdr"]
         rows.append(row)
-        if args.plots and len(samples) < args.plot_max_files:
-            samples.append((src.stem, noisy, enhanced))
+        if args.plots:
+            keeper.add(src.stem, noisy, enhanced, row)
         shown = "  ".join(f"{c}={fmt(row[c])}" for c in metric_cols + ["si_sdri"] if c in row)
         print(f"[{index}/{len(files)}] {src.name} -> {dst}  {shown}".rstrip())
 
@@ -154,8 +157,9 @@ def main() -> None:
             print(f"  {'si_sdri':12s} {fmt(means['si_sdri']):>8s}")
     print(f"results: {csv_path}")
     if args.plots:
-        written = pi.generate_run(out_root / "analysis", rows, samples, args.plot_seconds)
-        print(f"plots: {out_root / 'analysis'} ({len(written)} file(s))")
+        report = pi.generate_run(out_root / "analysis", rows, keeper, args.plot_seconds,
+                                 info={"model": description, "input": str(args.input), "clean_dir": str(args.clean_dir) if args.clean_dir else ""})
+        print(f"report: {report}")
 
 
 if __name__ == "__main__":
