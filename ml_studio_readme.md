@@ -489,7 +489,10 @@ All tests use a ready dataset from the data dashboard. A dataset for the smoke t
 Use a small dataset with these properties: 100 to 1,000 training sequences, 20 to 100 validation sequences, at least 4 validation pairs and 4 test pairs. Then:
 
 ```bash
-python3 scripts/train.py --dataset "$DATASET" --output "$RUN" \
+python3 scripts/download_small_dataset.py --root .
+python3 scripts/build_dataset.py --speech-dir data/raw/online/speech --noise-dir data/raw/online/noise \
+  --out data/dataset/online_v1 --train-sequences 1000 --val-sequences 100
+python3 scripts/train.py --dataset data/dataset/online_v1 --output runs/smoke \
   --gpus 0,1 --epochs 1 --val-metrics pesq --val-max-files 4
 ```
 
