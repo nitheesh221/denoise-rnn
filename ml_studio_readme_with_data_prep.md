@@ -161,6 +161,8 @@ Output is 48 kHz mono WAV (add `--keep-input-rate` to write each file at its inp
 
 ## 2. Data
 
+The download script, the folders it writes, and how those folders are passed to `build_dataset.py` are written out in `data_studio_readme.md`.
+
 ### 2.1 Input format
 
 Two folders of audio files. No labels or annotation files.
