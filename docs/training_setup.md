@@ -205,3 +205,100 @@ The three training plots that need audio scores are skipped when `--val-metrics 
 Supported.
 
 A `.pth` file cannot denoise audio by itself. `scripts/rnnoise_tools.py` exports it to quantized C (`rnnoise_data.c` and `rnnoise_data.h`) with Xiph's `dump_rnnoise_weights.py --quantize`, then compiles that with the RNNoise library into a small denoiser. Inference does this automatically, and so does validation when audio metrics are on. The export is cached per checkpoint, so the compile happens once per checkpoint.
+
+## How to read the metrics
+
+Denoising has no accuracy. A quiz answer is right or wrong. A denoised file is only better or worse than another file. Each metric asks one question about the sound. Read them from the top of this list to the bottom. The first four are the ones to put in a report. The numbers in the example table are a classroom example, not a result from `online_300`.
+
+```mermaid
+flowchart TD
+    A["Same test files for every model"] --> B["1. PESQ: does it sound better?"]
+    B --> C["2. STOI: are the words still clear?"]
+    C --> D["3. SI-SDRi: did denoising help, in dB?"]
+    D --> E["4. fwSegSNR: is the noise gone from the speech bands?"]
+    E --> F["Keep the model only if these four are higher"]
+```
+
+All four need the clean recording. The metric code resamples the audio to 16 kHz and lines the files up in time before it scores them.
+
+### 1. PESQ
+
+PESQ is the first number to look at. It is also the number that chooses `best.pth` when training uses `--select-metric pesq`.
+
+Think of a careful listener with a score sheet. The listener hears the clean speech and the denoised speech and writes a mark for how close they sound. PESQ is a computer version of that listener. It follows an international standard, ITU-T P.862.2, the wideband version.
+
+The mark runs from 1.0 to 4.5. A 1 sounds badly damaged. A 4.5 sounds almost identical to the clean speech. Higher is better.
+
+PESQ pays attention to the things people notice: muffled speech, chirps and musical noise left behind by the denoiser, and missing consonants. Compare the mean PESQ of two models on the same files. The higher mean is the better sounding model on that test.
+
+### 2. STOI
+
+STOI asks a different question: can you still make out the words?
+
+It cuts the clean speech and the denoised speech into bands, the way the ear splits sound by pitch. In each short window, about a third of a second, it checks whether the loudness of each band rises and falls together. If the shapes match, the words are intelligible. If the denoiser has smeared the speech, the shapes no longer match and the score falls.
+
+The score runs from 0 to 1. Higher is better. Near 1, the words match the clean speech. Near 0, they do not.
+
+Read STOI right after PESQ. PESQ can rise because the noise got quieter, while STOI falls because the words got blurry. When that happens, listen to the file before you keep the model.
+
+### 3. SI-SDRi
+
+SI-SDR starts with a picture. Take the clean speech and stretch its volume until it matches the denoised file as closely as possible. The part that matches is the speech you kept. Everything else is error: leftover noise and distortion. The score is
+
+`10 × log10(energy of the matching speech ÷ energy of the error)`
+
+and the unit is decibels (dB). A bigger positive number means more of the file is the clean speech and less of it is junk. Turning the volume knob does not change the score, because the stretch already removed the volume difference.
+
+A quiet, almost clean input can already have a high SI-SDR. A very noisy input starts low. So the raw SI-SDR mostly tells you how noisy the input was. SI-SDRi removes that. It is
+
+`SI-SDR of the denoised file − SI-SDR of the noisy input`
+
+on the same clean reference.
+
+- A positive SI-SDRi means denoising helped.
+- Zero means the output is no better than the noisy input.
+- A negative SI-SDRi means the output is worse than doing nothing.
+
+When you compare two models, use SI-SDRi. Use the raw SI-SDR only when you want the absolute level of one file.
+
+### 4. fwSegSNR
+
+fwSegSNR looks at noise the way RNNoise does: in small time slices and in hearing bands.
+
+The name is frequency-weighted segmental SNR. "Segmental" means the file is cut into slices of about 30 milliseconds. "Frequency" means each slice is split into 25 hearing bands. In every band the score is the signal-to-noise ratio of the clean speech against the difference between clean and denoised. Bands that carry speech count more than bands that are almost silent. Each slice is limited to the range −10 dB to 35 dB, then the slices are averaged.
+
+Higher is better. A higher fwSegSNR means less noise is sitting on top of the speech bands. It can move differently from PESQ: PESQ also punishes muffling and strange artifacts, while fwSegSNR is mainly about leftover noise in the bands.
+
+### 5. SI-SDR
+
+This is the measurement inside SI-SDRi, before the subtraction. It is in the same decibel picture as section 3. Keep it in the table so a reader can see the level of the noisy input and the level of the output. The comparison between models is SI-SDRi, which is priority 3.
+
+### 6. val_loss
+
+`val_loss` is the training error on the validation feature sequences. Lower is better. It is computed from the network's band gains, not by listening to a wav file. It tells you whether training is still learning. It does not tell you whether a person would prefer the audio. Leave it out of the quality report.
+
+`train_loss` is the same error on the training sequences. It can keep falling after the audio scores have stopped improving. That is a sign the model is memorizing the training mixtures.
+
+### A classroom example
+
+These numbers are invented so the arithmetic is easy to see. They are not the `online_300` result.
+
+| | PESQ | STOI | SI-SDR (dB) | SI-SDRi (dB) | fwSegSNR (dB) |
+|---|---|---|---|---|---|
+| Noisy input | 1.60 | 0.82 | 5.0 | 0 | 6.0 |
+| Pretrained model | 2.20 | 0.90 | 10.0 | 5.0 | 11.0 |
+| Trained model | 2.35 | 0.91 | 11.2 | 6.2 | 12.1 |
+
+SI-SDRi of the trained model is `11.2 − 5.0 = 6.2`. SI-SDRi of the pretrained model is `10.0 − 5.0 = 5.0`. The trained model is ahead on every reported score: PESQ 2.35 against 2.20, STOI 0.91 against 0.90, SI-SDRi 6.2 against 5.0, fwSegSNR 12.1 against 11.0.
+
+A second, worse outcome looks like this. PESQ rises from 2.20 to 2.40, STOI falls from 0.90 to 0.84, and SI-SDRi is negative. The noise meter improved and the words got worse. Do not keep that checkpoint just because PESQ went up.
+
+### Where the numbers are written
+
+| Place | What you open |
+|---|---|
+| During training | `runs/<run>/train_log.csv` has the mean of each metric each epoch. `val_metrics_per_file.csv` has one row per file |
+| After inference | `<output>/inference.csv` has one row per file. Columns ending in `_input` are the noisy file. `si_sdri` is already the subtraction |
+| The comparison page | `outputs/<name>/compare_report.html` puts the noisy input, the pretrained model, and the trained model side by side |
+
+On `online_300`, both models must be scored on the same 180 test pairs, `test/mixes/noisy` against `test/mixes/clean`. A higher score on a different set of files is not a comparison.
