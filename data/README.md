@@ -33,4 +33,4 @@ data/dataset/<name>/test/mixes/
 
 Point `--input` at `test/mixes/noisy`, not at `test/mixes`. A build with `--test-ratio 0` has no `test/mixes/`; score `val/mixes/noisy` against `val/mixes/clean` instead.
 
-See `README.md` sections 6, 8, and 12, and `data_studio_readme.md`.
+See `README.md` sections 6, 8, and 12, and `docs/data_studio_readme.md`.
