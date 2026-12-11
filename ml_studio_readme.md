@@ -145,6 +145,8 @@ python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" --input <folder> --
 
 Output is 48 kHz mono WAV (add `--keep-input-rate` to write each file at its input rate).
 
+To score a folder, `--input` is the noisy files and `--clean-dir` is the clean files with the same names. Section 2.9 is that layout. `infer.py` does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`.
+
 ---
 
 ## 2. Data
@@ -273,6 +275,72 @@ PY
 ```
 
 Also remember: `--batch-size` x number of GPUs must not exceed the number of training sequences (section 6.4).
+
+### 2.8 How the dataset is prepared for training
+
+ML-Studio does not run these steps. The data dashboard does, and the folder it hands over is what section 2.1 reads.
+
+`scripts/download_small_dataset.py` writes wavs. It does not split train, val, and test, and it does not write features. `scripts/build_dataset.py` does not look the download up. The two folders are passed in:
+
+| Download output | Build argument |
+| --- | --- |
+| `data/raw/online/speech/` | `--speech-dir` |
+| `data/raw/online/noise/` | `--noise-dir` |
+
+```bash
+python3 scripts/download_small_dataset.py --root . \
+  --speech-count 300 --noise-count 100 --noise-seconds 15
+
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300 \
+  --train-sequences 1000 --val-sequences 100 \
+  --jobs 8
+```
+
+| Download argument | Default | What it does |
+| --- | --- | --- |
+| `--root` | required | the project folder. Output goes under `<root>/data` |
+| `--speech-count` | 30 | how many CMU Arctic utterances to keep |
+| `--noise-count` | 25 | how many noise clips to cut |
+| `--noise-seconds` | 15 | length of each noise clip |
+
+Your own recordings skip the download. One folder of clean speech and one folder of noise are enough.
+
+`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.15` is 15% of the files. They are not percentages and not file counts. `--test-ratio 100` does not mean 100 files, and `--test-ratio 1` stops, because train must keep at least one speech file and one noise file. The default is 70% train, 15% val, 15% test.
+
+**Train and val only.** `--test-ratio 0` keeps the would-be test files in train. `features/train.f32`, `features/val.f32`, and `val/mixes/` are written. `test/mixes/` is not. Empty `test/` folders are created. The val pairs both rank `best.pth` and are the only score you can report.
+
+**Mostly test, no training features.** A test-only dataset is not a setting. `--val-ratio 0 --test-ratio 0.99 --skip-features` puts 99% of the files in test and skips `train.f32` and `val.f32`. With 300 speech files and 100 noise files, 3 speech files and 1 noise file stay in train, and test gets 1,188 pairs. That folder cannot be trained on. Score it as in section 2.9.
+
+**What `--dataset` reads.** `features/train.f32`, `features/val.f32`, and `val/mixes.csv`. Not the raw download folders, and not `test/`.
+
+### 2.9 Data folder inference needs
+
+```text
+<dataset>/test/mixes/
+  noisy/   --input
+  clean/   --clean-dir, same file names
+```
+
+```bash
+T="$DATASET/test/mixes"
+python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" \
+  --input "$T/noisy" --clean-dir "$T/clean" \
+  --output "$RUN/test_trained" --metrics pesq,stoi,si_sdr,fwsegsnr --plots
+```
+
+| Rule | What it means |
+| --- | --- |
+| `--input` is the noisy folder | every audio file directly in that folder is denoised. Sub-folders are skipped unless you pass `--recursive` |
+| `--clean-dir` is the clean folder | a score is computed only when a clean file has the same name |
+| Same names, not the CSV | `mixes.csv` is not read. The file name is the link between the two sides |
+| One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
+| Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it |
+
+Do not pass `--input` as `test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. A dataset built with `--test-ratio 0` has no `test/mixes/`; score `val/mixes/noisy` against `val/mixes/clean` instead, and remember those pairs also picked the checkpoint.
 
 ---
 

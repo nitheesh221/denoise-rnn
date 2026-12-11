@@ -14,11 +14,11 @@ A complete, from-scratch guide to the [Xiph RNNoise](https://gitlab.xiph.org/xip
 | 5 | [Scripts at a glance](#5-scripts-at-a-glance) | The scripts, their order, and the helper modules |
 | 6 | [Online dataset](#6-online-dataset) | Links, what is downloaded, archive structure, how clips are cut, resulting folders |
 | 7 | [Local dataset](#7-local-dataset) | How to sort and place your own files, supported formats, how they are converted |
-| 8 | [Building the dataset](#8-building-the-dataset) | `build_dataset.py`: what it does step by step, arguments, outputs, the train/val/test split |
+| 8 | [Building the dataset](#8-building-the-dataset) | `build_dataset.py`: what it does step by step, arguments, outputs, the train/val/test split, train+val only, and a mostly-test build |
 | 9 | [Training](#9-training) | `train.py`: command, how it works, GPU selection, validation, top-N, outputs, all arguments |
 | 10 | [Hyperparameters](#10-hyperparameters) | Each hyperparameter, what it does, default, when to change it, and where to change it in the code |
 | 11 | [Testing a trained checkpoint](#11-testing-a-trained-checkpoint) | Ranking, held-out test set, trained vs. pretrained, your own recordings |
-| 12 | [Inference](#12-inference) | `infer.py`: pretrained or trained model, single file or folder, arguments, output CSV |
+| 12 | [Inference](#12-inference) | `infer.py`: pretrained or trained model, the noisy/clean folder it needs, single file or folder, arguments, output CSV |
 | 13 | [Metrics](#13-metrics) | Each metric in short and in detail, higher or lower is better, where it is used, where it is coded |
 | 14 | [Resume and continue training](#14-resume-and-continue-training) | `--resume`, starting a new run from an old checkpoint |
 | 15 | [Upstream trainer only](#15-upstream-trainer-only) | Training with Xiph's `train_rnnoise.py` as-is |
@@ -491,6 +491,47 @@ python3 -m json.tool data/dataset/online_v1/dataset.json | head -60        # sum
 
 `train.py` prints the same counts at start-up and stores them in `runs/<name>/config.json`.
 
+### 8.6 Train and val only, or mostly test
+
+`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.15` is 15% of the files. They are not percentages and not file counts. `--test-ratio 100` does not mean 100 files: the build treats it as 100 times the files and stops. `--test-ratio 1` also stops, because train must keep at least one speech file and one noise file.
+
+The download in section 6 only writes the two raw folders. The build is what makes the split, and you pass those folders in:
+
+| Download output | Build argument |
+| --- | --- |
+| `data/raw/online/speech/` | `--speech-dir` |
+| `data/raw/online/noise/` | `--noise-dir` |
+
+**Train and val only.** Pass `--test-ratio 0`. The files that would have gone to test stay in train. `features/train.f32`, `features/val.f32`, and `val/mixes/` are still written. `test/mixes/` is not. Empty `test/speech/` and `test/noise/` folders are created. Train with `--dataset` as in section 9. There is no held-out test set, so the number you report is the val pairs, and those pairs are also the ones that pick `best.pth`.
+
+```bash
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300 \
+  --train-sequences 1000 --val-sequences 100 \
+  --test-ratio 0 \
+  --jobs 8
+```
+
+With 300 speech files and 100 noise files that is 255 / 45 speech and 85 / 15 noise (train / val).
+
+**Mostly test, no training features.** A test-only dataset is not a setting. Turn validation off, put 99% of the files in test, and skip the feature dump:
+
+```bash
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300_test \
+  --val-ratio 0 --test-ratio 0.99 \
+  --skip-features \
+  --jobs 8
+```
+
+With 300 speech files and 100 noise files that leaves 3 speech files and 1 noise file in train, nothing in val, and 297 speech files with 99 noise files in test (1,188 pairs at 0, 5, 10, and 15 dB). No `train.f32` and no `val.f32`. Score it with the folder in section 12.9. The leftover train files are not in that test set.
+
+**What training reads.** `train.py --dataset <folder>` uses `features/train.f32` for the training step, `features/val.f32` for `val_loss`, and `val/mixes.csv` for PESQ, STOI, SI-SDR, and fwSegSNR. It does not read `data/raw/` and it does not read `test/`.
+
 ---
 
 ## 9. Training
@@ -958,6 +999,36 @@ python3 scripts/plot_inference.py --compare outputs/test_pretrained outputs/test
 This writes `outputs/compare/compare_report.html`, with a table and a chart of the mean of each metric for the noisy input and both runs. Run both models on the same test pairs, or the numbers are not comparable.
 
 Plots need matplotlib, which is listed in `requirements.txt`. If it is missing, `infer.py --plots` stops before processing any file and prints the install command.
+
+### 12.9 Data folder inference needs
+
+`infer.py` does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`. It reads audio files. A dataset from section 8 already has the test set in the shape it expects:
+
+```text
+data/dataset/<name>/test/mixes/
+  noisy/   the files to denoise. This is --input
+  clean/   the matching reference, same file name. This is --clean-dir
+```
+
+```bash
+DS=data/dataset/online_v1
+python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
+  --input $DS/test/mixes/noisy --clean-dir $DS/test/mixes/clean \
+  --output outputs/test_best --metrics pesq,stoi,si_sdr,fwsegsnr --plots
+```
+
+| Rule | What it means |
+| --- | --- |
+| `--input` is the noisy folder | every audio file directly in that folder is denoised. Sub-folders are skipped unless you pass `--recursive` |
+| `--clean-dir` is the clean folder | a score is computed only when a clean file has the same name. `arctic_a0001.wav` in `noisy/` matches `arctic_a0001.wav` in `clean/` |
+| Same names, not the CSV | `test/mixes.csv` is not read. The file name is the link between the two sides |
+| One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
+| Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it, because each of them needs the clean reference |
+
+Do not pass `--input test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. Point `--input` at `test/mixes/noisy` and `--clean-dir` at `test/mixes/clean`.
+
+The same shape works for a hand-made set: one folder of noisy files, one folder of clean files, matching names. It does not have to come from `build_dataset.py`. A build made with `--test-ratio 0` (section 8.6) has no `test/mixes/`; score `val/mixes/noisy` against `val/mixes/clean` instead, and remember those pairs also picked the checkpoint.
 
 ---
 

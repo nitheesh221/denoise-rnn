@@ -73,6 +73,12 @@ Supported, in `scripts/build_dataset.py`.
 
 Reverberation is supported only if you pass `--rir-list`. The 811 build did not, so the data is noise added to dry speech.
 
+`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.10` is 10% of the speakers. They are not percentages and not file counts. `--test-ratio 100` is not 100 files, and `--test-ratio 1` stops, because train must keep at least one speech file and one noise file.
+
+Train and val only is `--test-ratio 0`. The would-be test files stay in train, `test/mixes/` is not written, and the val pairs are the only score. A test-only dataset is not a setting. `--val-ratio 0 --test-ratio 0.99 --skip-features` puts 99% of the files in test and skips `train.f32` and `val.f32`.
+
+The download script only writes `data/raw/online/speech` and `data/raw/online/noise`. Those two folders are `--speech-dir` and `--noise-dir`. Training then reads `features/train.f32`, `features/val.f32`, and `val/mixes.csv` from the finished dataset. It does not read the raw folders and it does not read `test/`.
+
 ## GPU selection
 
 Supported. `--gpus` takes `0`, `0,1`, `all`, `cpu`, or `auto`. `auto` uses every visible GPU, and the CPU when there is no GPU.
@@ -145,7 +151,7 @@ Each epoch's time is recorded in `train_log.csv`: `epoch_seconds` for training a
 
 Supported, and it runs after training, not during it.
 
-`scripts/infer.py` denoises a file or a folder and scores it when you pass `--clean-dir` and `--metrics`. For the 811 dataset the full test set is `test/mixes/noisy` with clean references in `test/mixes/clean`. `scripts/evaluate.py` scores a single clean, noisy, and enhanced trio. `scripts/plot_inference.py --compare` puts two runs side by side.
+`scripts/infer.py` denoises a file or a folder and scores it when you pass `--clean-dir` and `--metrics`. It does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`. For the 811 dataset the full test set is `test/mixes/noisy` (`--input`) with clean references of the same file names in `test/mixes/clean` (`--clean-dir`). Point `--input` at `noisy/`, not at `test/mixes`, or the clean files are picked up too. A dataset built with `--test-ratio 0` has no test mixes; score `val/mixes/noisy` against `val/mixes/clean` instead. `scripts/evaluate.py` scores a single clean, noisy, and enhanced trio. `scripts/plot_inference.py --compare` puts two runs side by side.
 
 Compare the trained model with `--model pretrained` on the same pairs. The gain that matters is trained PESQ minus pretrained PESQ.
 

@@ -169,3 +169,39 @@ python3 scripts/infer.py --model runs/<name>/checkpoints/best.pth \
 Do not pass `--input test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. Point `--input` at `test/mixes/noisy` and `--clean-dir` at `test/mixes/clean`.
 
 The same shape works for a hand-made set: one folder of noisy files, one folder of clean files, matching names. It does not have to be a dataset built by this dashboard.
+
+### 1.8 Which splits to keep
+
+`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.15` is 15% of the files. They are not percentages and not file counts, so `--test-ratio 100` does not mean 100 files. The build treats 100 as "100 times the files" and stops. `--test-ratio 1` also stops, because train must keep at least one speech file and one noise file.
+
+The default, with both ratios left at 0.15, is 70% train, 15% val, 15% test.
+
+**Train and val only.** Pass `--test-ratio 0`. The files that would have gone to test stay in train. `features/train.f32`, `features/val.f32`, and `val/mixes/` are still written. `test/mixes/` is not. Empty `test/speech/` and `test/noise/` folders are created. Training uses the same `--dataset` command. There is no held-out test set, so the number you report is the val pairs, and those pairs are also the ones that pick `best.pth`.
+
+```bash
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300 \
+  --train-sequences 1000 --val-sequences 100 \
+  --test-ratio 0 \
+  --jobs 8
+```
+
+With 300 speech files and 100 noise files that is 255 / 45 speech and 85 / 15 noise (train / val).
+
+**Mostly test, no training features.** A test-only dataset is not a setting. The closest is to turn validation off, put 99% of the files in test, and skip the feature dump:
+
+```bash
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300_test \
+  --val-ratio 0 --test-ratio 0.99 \
+  --skip-features \
+  --jobs 8
+```
+
+With 300 speech files and 100 noise files that leaves 3 speech files and 1 noise file in train, nothing in val, and 297 speech files with 99 noise files in test (1,188 pairs at 0, 5, 10, and 15 dB). No `train.f32` and no `val.f32`. Score `test/mixes/noisy` against `test/mixes/clean` as in section 1.7. The leftover train files are not in that test set.
+
+**What training reads.** `train.py --dataset <folder>` uses `features/train.f32`, `features/val.f32`, and `val/mixes.csv`. It does not read the raw download folders and it does not read `test/`.
