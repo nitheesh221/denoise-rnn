@@ -33,7 +33,7 @@ import rnnoise_tools as rt  # noqa: E402
 
 FEATURE_DIM = 98
 LOSS_METRICS = {"train_loss", "val_loss"}
-SELECTABLE = ["auto", "val_loss", "train_loss", "pesq", "stoi", "si_sdr", "si_sdri", "fwsegsnr"]
+SELECTABLE = ["auto", "val_loss", "train_loss", "pesq", "stoi", "si_sdr", "si_sdri", "fwsegsnr", "dnsmos_ovrl"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -67,11 +67,12 @@ def parse_args() -> argparse.Namespace:
 
     val = p.add_argument_group("validation and checkpoints")
     val.add_argument("--output", type=Path, required=True, help="run folder, e.g. runs/online_v1_ft")
-    val.add_argument("--val-metrics", default="none", help="none, all, or a list: pesq,stoi,si_sdr,fwsegsnr")
+    val.add_argument("--val-metrics", default="none", help="none, all, or a list: pesq,stoi,si_sdr,fwsegsnr,dnsmos")
     val.add_argument("--val-every", type=int, default=1, help="run validation every N epochs (and always on the last)")
     val.add_argument("--val-max-files", type=int, default=0, help="score at most N val mixes per epoch (0 = all)")
     val.add_argument("--save-val-audio", action="store_true", help="keep denoised val wavs for every validated epoch")
     val.add_argument("--no-baseline", action="store_true", help="skip validating the --init model as epoch 0")
+    val.add_argument("--dnsmos-onnx", type=Path, default=rt.default_dnsmos_path())
     val.add_argument("--select-metric", choices=SELECTABLE, default="auto",
                      help="metric that ranks checkpoints (auto: pesq if requested, else val_loss, else train_loss)")
     val.add_argument("--top-n", type=int, default=3, help="keep the N best checkpoints by --select-metric")
@@ -104,6 +105,8 @@ def resolve_args(args: argparse.Namespace) -> None:
     args.metrics = rm.parse_metric_list(args.val_metrics)
     if args.metrics and (args.val_mixes is None or not Path(args.val_mixes).is_file()):
         sys.exit("--val-metrics needs clean/noisy pairs. Pass --val-mixes or a --dataset with val/mixes.csv.")
+    if "dnsmos" in args.metrics and not Path(args.dnsmos_onnx).is_file():
+        sys.exit(f"--val-metrics includes dnsmos but {args.dnsmos_onnx} is missing (see README, DNSMOS).")
     if args.select_metric == "auto":
         if "pesq" in args.metrics:
             args.select_metric = "pesq"
@@ -113,7 +116,8 @@ def resolve_args(args: argparse.Namespace) -> None:
             args.select_metric = "val_loss"
         else:
             args.select_metric = "train_loss"
-    needs = {"pesq": "pesq", "stoi": "stoi", "si_sdr": "si_sdr", "si_sdri": "si_sdr", "fwsegsnr": "fwsegsnr"}
+    needs = {"pesq": "pesq", "stoi": "stoi", "si_sdr": "si_sdr", "si_sdri": "si_sdr", "fwsegsnr": "fwsegsnr",
+             "dnsmos_ovrl": "dnsmos"}
     if args.select_metric in needs and needs[args.select_metric] not in args.metrics:
         sys.exit(f"--select-metric {args.select_metric} needs '{needs[args.select_metric]}' in --val-metrics")
     if args.patience < 0:
@@ -318,7 +322,7 @@ def describe_run(args: argparse.Namespace, devices: list[str], env: dict, plan: 
             a("val metrics", "val_metrics", f"-> {', '.join(args.metrics) or 'none (val_loss only)'}"),
             a("validate every", "val_every", "epoch(s), and always on the last"),
             a("val max files", "val_max_files", "(0 = all)"), a("save val audio", "save_val_audio"),
-            a("skip baseline", "no_baseline"),
+            a("skip baseline", "no_baseline"), a("dnsmos model", "dnsmos_onnx"),
         ]),
         ("checkpoints", [
             a("select metric", "select_metric", f"({higher} is better)"),
@@ -407,6 +411,7 @@ class Validator:
                 sys.exit(f"{args.val_features} holds no complete {args.sequence_length}-frame sequence")
             self.val_loader = torch.utils.data.DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=0)
         self.pairs = []
+        self.dnsmos = None
         self.baseline: dict[str, dict[str, float]] = {}
         if args.metrics:
             base = Path(args.val_mixes).resolve().parent
@@ -422,6 +427,8 @@ class Validator:
                     "clean_path": clean_path, "noisy_path": noisy_path,
                     "clean": rt.load_audio(clean_path), "noisy": rt.load_audio(noisy_path),
                 })
+            if "dnsmos" in args.metrics:
+                self.dnsmos = rm.Dnsmos(args.dnsmos_onnx)
             print(f"validation metrics {args.metrics} on {len(self.pairs)} clean/noisy pairs from {args.val_mixes}")
         self.metric_columns = [c for m in args.metrics for c in rm.METRIC_COLUMNS[m]]
 
@@ -464,9 +471,9 @@ class Validator:
             if self.args.save_val_audio:
                 enhanced_path = audio_dir / f"{pair['id']}.wav"
                 rt.write_wav(enhanced_path, enhanced)
-            scores = rm.score(self.args.metrics, enhanced, rt.SAMPLE_RATE, pair["clean"])
+            scores = rm.score(self.args.metrics, enhanced, rt.SAMPLE_RATE, pair["clean"], self.dnsmos)
             if pair["id"] not in self.baseline:
-                self.baseline[pair["id"]] = rm.score(self.args.metrics, pair["noisy"], rt.SAMPLE_RATE, pair["clean"])
+                self.baseline[pair["id"]] = rm.score(self.args.metrics, pair["noisy"], rt.SAMPLE_RATE, pair["clean"], self.dnsmos)
             base = self.baseline[pair["id"]]
             row = {
                 "epoch": epoch, "id": pair["id"], "snr_db": pair["snr_db"],

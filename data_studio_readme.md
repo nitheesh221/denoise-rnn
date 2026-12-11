@@ -164,7 +164,7 @@ python3 scripts/infer.py --model runs/<name>/checkpoints/best.pth \
 | Same names, not the CSV | `test/mixes.csv` is not read. The file name is the link between the two sides |
 | One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
 | Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
-| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it, because each of them needs the clean reference |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped. `dnsmos` still runs and writes `dnsmos_ovrl` |
 
 Do not pass `--input test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. Point `--input` at `test/mixes/noisy` and `--clean-dir` at `test/mixes/clean`.
 

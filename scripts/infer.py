@@ -4,9 +4,9 @@
     # pretrained model, one file
     python3 scripts/infer.py --model pretrained --input audio_sample/a.wav --output outputs/pretrained
 
-    # trained checkpoint, whole folder
+    # trained checkpoint, whole folder, with a CSV of DNSMOS scores
     python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \\
-        --input audio_sample --output outputs/best
+        --input audio_sample --output outputs/best --metrics dnsmos
 
     # test set with clean references: reference metrics against the clean files
     python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \\
@@ -56,7 +56,8 @@ def main() -> None:
     parser.add_argument("--recursive", action="store_true", help="also process sub-folders of --input")
     parser.add_argument("--keep-input-rate", action="store_true", help="write each output at its input sample rate (default 48 kHz)")
     parser.add_argument("--clean-dir", type=Path, help="clean references with matching file names, for reference metrics")
-    parser.add_argument("--metrics", default="none", help="none, all, or a list: pesq,stoi,si_sdr,fwsegsnr")
+    parser.add_argument("--metrics", default="none", help="none, all, or a list: pesq,stoi,si_sdr,fwsegsnr,dnsmos")
+    parser.add_argument("--dnsmos-onnx", type=Path, default=rt.default_dnsmos_path())
     parser.add_argument("--csv", type=Path, help="results CSV (default <output>/inference.csv)")
     parser.add_argument("--rnnoise-dir", type=Path, default=rt.default_rnnoise_dir())
     parser.add_argument("--cache-dir", type=Path, default=rt.default_cache_dir())
@@ -79,7 +80,8 @@ def main() -> None:
         sys.exit(f"--clean-dir not found: {args.clean_dir}")
     reference = [m for m in metrics if rm.METRICS[m].needs_reference]
     if reference and args.clean_dir is None:
-        print(f"note: {reference} need --clean-dir and will be skipped")
+        print(f"note: {reference} need --clean-dir; only no-reference metrics will be computed")
+    dnsmos = rm.Dnsmos(args.dnsmos_onnx) if "dnsmos" in metrics else None
 
     binary, description = rt.resolve_model(args.model, rnnoise_dir, args.cache_dir)
     files = rt.list_audio(args.input, recursive=args.recursive)
@@ -127,8 +129,8 @@ def main() -> None:
                 else:
                     row["clean"] = str(clean_path)
                     clean = rt.load_audio(clean_path)
-            scores = rm.score(metrics, enhanced, rt.SAMPLE_RATE, clean)
-            base = rm.score(metrics, noisy, rt.SAMPLE_RATE, clean)
+            scores = rm.score(metrics, enhanced, rt.SAMPLE_RATE, clean, dnsmos)
+            base = rm.score(metrics, noisy, rt.SAMPLE_RATE, clean, dnsmos)
             row.update(scores)
             row.update({f"{k}_input": v for k, v in base.items()})
             if "si_sdr" in scores and "si_sdr" in base:

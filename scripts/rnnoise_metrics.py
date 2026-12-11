@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import gcd
+from pathlib import Path
 
 import numpy as np
 from scipy.signal import resample_poly, stft
@@ -29,6 +30,7 @@ METRICS: dict[str, MetricInfo] = {
     "stoi": MetricInfo("stoi", True, "", "0 to 1", "short-time objective intelligibility"),
     "si_sdr": MetricInfo("si_sdr", True, "dB", "about -20 to 30", "scale-invariant signal-to-distortion ratio"),
     "fwsegsnr": MetricInfo("fwsegsnr", True, "dB", "-10 to 35", "frequency-weighted segmental SNR"),
+    "dnsmos": MetricInfo("dnsmos", False, "MOS", "1 to 5", "DNSMOS P.835 overall (no clean reference)"),
 }
 
 # Column names produced by each metric.
@@ -37,6 +39,7 @@ METRIC_COLUMNS: dict[str, list[str]] = {
     "stoi": ["stoi"],
     "si_sdr": ["si_sdr"],
     "fwsegsnr": ["fwsegsnr"],
+    "dnsmos": ["dnsmos_ovrl"],
 }
 
 
@@ -144,11 +147,48 @@ def stoi(clean: np.ndarray, enhanced: np.ndarray) -> float:
     return float(stoi_fn(clean, enhanced, METRIC_RATE, extended=False))
 
 
+class Dnsmos:
+    """DNSMOS P.835 (Microsoft DNS Challenge), non-personalized polynomials."""
+
+    def __init__(self, onnx_path: Path) -> None:
+        import onnxruntime as ort
+
+        if not Path(onnx_path).is_file():
+            raise FileNotFoundError(
+                f"DNSMOS model not found at {onnx_path}. Download sig_bak_ovr.onnx (see README, DNSMOS)."
+            )
+        self.session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        self.input_name = self.session.get_inputs()[0].name
+        self.p_sig = np.poly1d([-0.08397278, 1.22083953, 0.0052439])
+        self.p_bak = np.poly1d([-0.13166888, 1.60915514, -0.39604546])
+        self.p_ovr = np.poly1d([-0.06766283, 1.11546468, 0.04602535])
+
+    def __call__(self, audio_16k: np.ndarray) -> dict[str, float]:
+        segment = int(9.01 * METRIC_RATE)
+        audio = np.asarray(audio_16k, dtype=np.float32)
+        if len(audio) == 0:
+            return {"dnsmos_sig": float("nan"), "dnsmos_bak": float("nan"), "dnsmos_ovrl": float("nan")}
+        while len(audio) < segment:
+            audio = np.concatenate([audio, audio])
+        hops = max(int(np.floor(len(audio) / METRIC_RATE) - 9.01) + 1, 1)
+        sig, bak, ovr = [], [], []
+        for index in range(hops):
+            clip = audio[index * METRIC_RATE : index * METRIC_RATE + segment]
+            if len(clip) < segment:
+                clip = np.pad(clip, (0, segment - len(clip)))
+            raw_sig, raw_bak, raw_ovr = self.session.run(None, {self.input_name: clip[np.newaxis, :]})[0][0]
+            sig.append(float(self.p_sig(raw_sig)))
+            bak.append(float(self.p_bak(raw_bak)))
+            ovr.append(float(self.p_ovr(raw_ovr)))
+        return {"dnsmos_sig": float(np.mean(sig)), "dnsmos_bak": float(np.mean(bak)), "dnsmos_ovrl": float(np.mean(ovr))}
+
+
 def score(
     metrics: list[str],
     enhanced: np.ndarray,
     sample_rate: int,
     clean: np.ndarray | None = None,
+    dnsmos: Dnsmos | None = None,
 ) -> dict[str, float]:
     """Compute the requested metrics. Reference metrics are skipped when clean is None."""
     enhanced_16 = resample(enhanced, sample_rate)
@@ -171,6 +211,10 @@ def score(
             out["si_sdr"] = si_sdr(clean_16, enhanced_16)
         elif name == "fwsegsnr":
             out["fwsegsnr"] = fw_seg_snr(clean_16, enhanced_16)
+        elif name == "dnsmos":
+            if dnsmos is None:
+                raise ValueError("dnsmos requested but no DNSMOS model was loaded")
+            out["dnsmos_ovrl"] = dnsmos(enhanced_16)["dnsmos_ovrl"]
     return out
 
 

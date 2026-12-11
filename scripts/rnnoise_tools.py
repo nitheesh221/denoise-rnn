@@ -47,6 +47,10 @@ def default_cache_dir() -> Path:
     return REPO_ROOT / ".cache"
 
 
+def default_dnsmos_path() -> Path:
+    return REPO_ROOT / "models" / "dnsmos" / "sig_bak_ovr.onnx"
+
+
 def check_rnnoise_dir(rnnoise_dir: Path) -> Path:
     rnnoise_dir = rnnoise_dir.resolve()
     needed = [rnnoise_dir / "src" / "denoise.c", rnnoise_dir / "torch" / "rnnoise" / "rnnoise.py"]

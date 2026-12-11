@@ -28,9 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import html_report as hr  # noqa: E402
 
 LOWER_IS_BETTER = {"train_loss", "val_loss"}
-METRIC_ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr"]
+METRIC_ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr", "dnsmos_ovrl"]
 METRIC_LABELS = {
     "pesq": "PESQ", "stoi": "STOI", "si_sdr": "SI-SDR (dB)", "fwsegsnr": "fwSegSNR (dB)", "si_sdri": "SI-SDRi (dB)",
+    "dnsmos_ovrl": "DNSMOS OVRL",
     "train_loss": "train loss", "val_loss": "validation loss",
 }
 BASELINE_COLOR, BEST_COLOR, NOISY_COLOR, TRAIN_COLOR, VAL_COLOR = "tab:gray", "tab:green", "tab:red", "tab:blue", "tab:orange"

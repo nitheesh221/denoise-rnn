@@ -338,7 +338,7 @@ python3 scripts/infer.py --model "$RUN/checkpoints/best.pth" \
 | Same names, not the CSV | `mixes.csv` is not read. The file name is the link between the two sides |
 | One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
 | Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
-| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped. `dnsmos` still runs and writes `dnsmos_ovrl` |
 
 Do not pass `--input` as `test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. A dataset built with `--test-ratio 0` has no `test/mixes/`; score `val/mixes/noisy` against `val/mixes/clean` instead, and remember those pairs also picked the checkpoint.
 
@@ -463,8 +463,9 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--batch-size` | sequences per GPU per step | 16 | int >= 1; **training sequences / number of GPUs must be at least this** | Basic |
 | `--lr` | starting learning rate | 1e-4 (fine-tune). Use 1e-3 with `--init none` | float > 0 | Basic |
 | `--gpus` | devices | `auto` | `auto`, `all`, `cpu`, or list such as `0` or `0,1` | Basic |
-| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` | Basic; needs `val/mixes.csv` |
-| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
+| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic; needs `val/mixes.csv`. `dnsmos` also needs the ONNX file below |
+| `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only when `dnsmos` is requested. Logged column is `dnsmos_ovrl` |
+| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr`, `dnsmos_ovrl` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
 | `--top-n` | best checkpoints to keep | 3 | int >= 1 | Advanced |
 | `--last-n` | newest epochs to keep in `checkpoints/last_n/` (1 = `last.pth` only) | 1 | int >= 1 | Advanced |
 | `--val-every` | validate every N epochs (the last epoch always) | 1 | int >= 1 | Advanced |
@@ -492,8 +493,9 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--model` | model to use | required | `pretrained`, a `.pth` path, or a folder with `rnnoise_data.c/.h` | Basic |
 | `--input` | one audio file or a folder | required | path | Basic |
 | `--output` | output folder (or `.wav` path for one file) | required | path | Basic |
-| `--clean-dir` | clean references with the same file names | none | folder (`$DATASET/test/mixes/clean`) | Basic; needed for pesq, stoi, si_sdr, fwsegsnr |
-| `--metrics` | metrics to compute | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` | Basic |
+| `--clean-dir` | clean references with the same file names | none | folder (`$DATASET/test/mixes/clean`) | Basic; needed for pesq, stoi, si_sdr, fwsegsnr. Not needed for `dnsmos` |
+| `--metrics` | metrics to compute | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic |
+| `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only for `dnsmos`. Logged column is `dnsmos_ovrl` |
 | `--plots` | write `analysis/inference_report.html` | off | flag | Basic |
 | `--plot-best` | waveform and spectrogram plots for the N files that improved most | 2 | int >= 0 | Advanced; only with `--plots` |
 | `--plot-worst` | same for the N files that improved least or got worse | 2 | int >= 0 | Advanced; only with `--plots` |

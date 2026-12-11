@@ -166,6 +166,7 @@ Supported. Pass them as a list to `--val-metrics` during training or `--metrics`
 | SI-SDR | higher | yes |
 | SI-SDRi | higher | yes, computed as denoised SI-SDR minus noisy SI-SDR |
 | fwSegSNR | higher | yes |
+| DNSMOS OVRL | higher | no. Pass `dnsmos`. Needs `onnxruntime` and `models/dnsmos/sig_bak_ovr.onnx`. The column is `dnsmos_ovrl` |
 
 The 811 runs use `pesq,stoi,si_sdr`. PESQ is the slow one, because it runs on the CPU, one file at a time. With `--val-metrics none` only `val_loss` is computed, and the metric plots are skipped because there are no scores to draw.
 

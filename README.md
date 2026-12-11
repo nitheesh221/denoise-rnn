@@ -75,7 +75,7 @@ What this repo adds, because the upstream trainer does not have it:
 
 - an online-data downloader and a dataset builder with a file-level train/validation/test split
 - training on any chosen set of GPUs
-- optional validation metrics (PESQ, STOI, SI-SDR, fwSegSNR) every epoch
+- optional validation metrics (PESQ, STOI, SI-SDR, fwSegSNR, DNSMOS overall) every epoch
 - top-N checkpoint selection and a `best.pth`
 - CSV logs per epoch and per audio file
 - an inference script for one file or a folder, with the pretrained model or any checkpoint
@@ -107,6 +107,7 @@ Python packages, pinned in `requirements.txt`:
 | `scipy` | 1.14.1 | Resampling and STFT for metrics |
 | `pesq` | 0.0.4 | PESQ metric |
 | `pystoi` | 0.4.1 | STOI metric |
+| `onnxruntime` | optional | DNSMOS only. Commented out in `requirements.txt`. Section 3.5 |
 
 TensorFlow and Keras are not needed. They belong to the old 2018 RNNoise training code, which this guide does not use.
 
@@ -172,7 +173,18 @@ python3 -m venv .venv && source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
 
-### 3.5 Sanity checks
+### 3.5 Optional: DNSMOS model
+
+Only for the `dnsmos` metric. It is not used for training or denoising. The logged score is the overall one, `dnsmos_ovrl`. PESQ, STOI, SI-SDR, and fwSegSNR do not need this file.
+
+```bash
+python3 -m pip install onnxruntime==1.19.2
+mkdir -p models/dnsmos
+wget -O models/dnsmos/sig_bak_ovr.onnx \
+  https://github.com/microsoft/DNS-Challenge/raw/master/DNSMOS/DNSMOS/sig_bak_ovr.onnx
+```
+
+### 3.6 Sanity checks
 
 ```bash
 python3 scripts/evaluate.py --self-test                                    # ends with "self-test passed"
@@ -180,7 +192,7 @@ python3 -c "import torch; print(torch.__version__, torch.cuda.device_count(), 'G
 ffmpeg -version | head -1
 ```
 
-### 3.6 Your recordings
+### 3.7 Your recordings
 
 Put any noisy recordings you want to denoise into `audio_sample/` (any format, any sample rate), then run the pretrained baseline:
 
@@ -189,7 +201,7 @@ mkdir -p audio_sample        # copy your files in
 python3 scripts/infer.py --model pretrained --input audio_sample --output outputs/audio_sample_pretrained
 ```
 
-### 3.7 Updating later
+### 3.8 Updating later
 
 ```bash
 cd ~/rnnoise_train && git pull
@@ -216,8 +228,10 @@ rnnoise_train/                                 project folder (this repository)
     plot_run.py                                train_report.html to analyse a training run  (section 9.8)
     plot_inference.py                          inference_report.html, and run comparisons   (section 12.8)
     rnnoise_tools.py                           helper: audio I/O, export, compile, denoise
-    rnnoise_metrics.py                         helper: PESQ, STOI, SI-SDR, fwSegSNR
+    rnnoise_metrics.py                         helper: PESQ, STOI, SI-SDR, fwSegSNR, DNSMOS
     prepare_pcm.py, make_test_mix.py           optional manual utilities (not used by the steps)
+
+  models/dnsmos/sig_bak_ovr.onnx               optional DNSMOS model                        (section 3.5)
 
   rnnoise/                                     upstream Xiph checkout, built                (section 3.3)
   audio_sample/                                your noisy recordings                        (you)
@@ -607,7 +621,8 @@ done. run folder: .../runs/online_v1_ft
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `--val-metrics` | `none` | Your choice: `none` (no audio metrics), `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` |
+| `--val-metrics` | `none` | Your choice: `none` (no audio metrics), `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` |
+| `--dnsmos-onnx` | `models/dnsmos/sig_bak_ovr.onnx` | DNSMOS model. Used only when `dnsmos` is in `--val-metrics` |
 | `--val-every N` | 1 | Validate every N epochs (the last epoch always) |
 | `--val-max-files N` | 0 | Score only the first N val pairs (0 = all) |
 | `--save-val-audio` | off | Keep the denoised val files per epoch in `val_audio/epoch_XXX/` |
@@ -624,6 +639,7 @@ done. run folder: .../runs/online_v1_ft
 | --- | --- | --- |
 | `pesq`, `stoi`, `si_sdr`, `fwsegsnr` | higher | that metric in `--val-metrics` |
 | `si_sdri` | higher | `si_sdr` in `--val-metrics` |
+| `dnsmos_ovrl` | higher | `dnsmos` in `--val-metrics` |
 | `val_loss` | lower | `features/val.f32` |
 | `train_loss` | lower | nothing. Weakest choice, because it cannot detect overfitting |
 | `auto` | | `pesq` if requested, else the first requested metric, else `val_loss`, else `train_loss` |
@@ -850,7 +866,7 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth --input 
 python3 scripts/infer.py --model pretrained                            --input audio_sample --output outputs/audio_sample_pretrained
 ```
 
-These recordings have no clean version, so there is nothing to score them against. Listen to the output. A model fine-tuned on Arctic speech and synthetic noise may not improve real-world noise. Training with your own noise (section 7) is what changes that.
+These recordings have no clean version, so PESQ, STOI, SI-SDR, and fwSegSNR cannot be computed. `--metrics dnsmos` can still score them (section 3.5). Listen to the output. A model fine-tuned on Arctic speech and synthetic noise may not improve real-world noise. Training with your own noise (section 7) is what changes that.
 
 ---
 
@@ -884,7 +900,8 @@ A `.pth` is exported and compiled once (about 10 s, printed), then cached in `.c
 | `--recursive` | no | off | Also process sub-folders. The folder tree is recreated under `--output` |
 | `--keep-input-rate` | no | off | Save each output at its input's sample rate instead of 48 kHz |
 | `--clean-dir` | no | | Folder of clean references with the same file names. Needed for PESQ, STOI, SI-SDR, and fwSegSNR |
-| `--metrics` | no | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` |
+| `--metrics` | no | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` |
+| `--dnsmos-onnx` | no | `models/dnsmos/sig_bak_ovr.onnx` | DNSMOS model. Used only for `dnsmos` |
 | `--csv` | no | `<output>/inference.csv` | Where to write the results CSV |
 | `--rnnoise-dir` | no | `./rnnoise` | Upstream checkout |
 | `--cache-dir` | no | `./.cache` | Compiled-model cache |
@@ -942,7 +959,7 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
 | `model` | The `--model` value |
 | `input_rate` | Sample rate of the input file |
 | `duration_s`, `process_s`, `realtime_factor` | Audio length, processing time, and how many times faster than real time |
-| `pesq`, `stoi`, `si_sdr`, `fwsegsnr` | Scores of the denoised file (only the requested ones) |
+| `pesq`, `stoi`, `si_sdr`, `fwsegsnr`, `dnsmos_ovrl` | Scores of the denoised file (only the requested ones) |
 | `<metric>_input` | The same score for the input before denoising |
 | `si_sdri` | `si_sdr − si_sdr_input` |
 
@@ -985,7 +1002,7 @@ A part that cannot be built is replaced by a short note that says what is missin
 - **Spectrogram:** noise shows as energy in gaps between words. It should be lower in the denoised output, and the speech bands should stay.
 - **Per-file and per-SNR:** the denoised bars should be higher than the noisy ones. Files where the denoised bar is lower are the cases to listen to.
 
-**Which files get waveform and spectrogram plots.** Files are ranked by the change of one score, denoised minus noisy input: PESQ, or the first of SI-SDR, STOI, fwSegSNR that is available. The defaults show the 2 worst and the 2 best files (`--plot-worst 2 --plot-best 2`). Set a flag to 0 to skip that group, or raise it for more. With fewer files than requested, each file is shown once. Without scores (no `--clean-dir` and `--metrics`) there is nothing to rank by, so the first files are plotted instead and the report says so. The per-file and per-SNR plots always cover every file.
+**Which files get waveform and spectrogram plots.** Files are ranked by the change of one score, denoised minus noisy input: PESQ, or the first of SI-SDR, STOI, fwSegSNR, DNSMOS OVRL that is available. The defaults show the 2 worst and the 2 best files (`--plot-worst 2 --plot-best 2`). Set a flag to 0 to skip that group, or raise it for more. With fewer files than requested, each file is shown once. Without scores (no `--clean-dir` and `--metrics`) there is nothing to rank by, so the first files are plotted instead and the report says so. The per-file and per-SNR plots always cover every file.
 
 The waveform and spectrogram plots show only the first `--plot-seconds` of each file, to keep the page small. The scores use the full file.
 
@@ -1024,7 +1041,7 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
 | Same names, not the CSV | `test/mixes.csv` is not read. The file name is the link between the two sides |
 | One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
 | Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
-| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it, because each of them needs the clean reference |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped. `dnsmos` still runs, and it writes `dnsmos_ovrl` |
 
 Do not pass `--input test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. Point `--input` at `test/mixes/noisy` and `--clean-dir` at `test/mixes/clean`.
 
@@ -1045,6 +1062,7 @@ Denoising has no "accuracy", because nothing is classified. Instead each metric 
 | SI-SDR | `si_sdr` | yes | about −20 to 30 dB | **higher** | How much of the output is the clean speech vs. noise and distortion |
 | SI-SDRi | `si_sdri` | yes | dB, can be negative | **higher** | SI-SDR gained by denoising |
 | fwSegSNR | `fwsegsnr` | yes | −10 to 35 dB | **higher** | Per-band, per-frame SNR weighted toward speech bands |
+| DNSMOS OVRL | `dnsmos_ovrl` | no | 1 to 5 | **higher** | Predicted overall quality. Needs the model in section 3.5 |
 | Training loss | `train_loss` | | ≥ 0 | **lower** | Training error on training data |
 | Validation loss | `val_loss` | | ≥ 0 | **lower** | Same error on validation data |
 
@@ -1064,6 +1082,8 @@ All audio metrics resample both signals to 16 kHz first and trim them to the sam
 
 **fwSegSNR (frequency-weighted segmental SNR).** In 30 ms frames, both signals are split into 25 critical bands, and the SNR of each band is computed (clean vs. clean-minus-output difference). Bands are weighted by the clean energy (raised to 0.2), so speech bands count most. Each frame's score is clipped to −10..35 dB, then all frames are averaged. It suits RNNoise, which also works per band. Implementation: `rnnoise_metrics.fw_seg_snr()` (Loizou's formulation, as in pysepm).
 
+**DNSMOS P.835 OVRL.** A neural network from Microsoft that predicts an overall listener score for the audio alone, with no clean reference. The model file also emits speech and background scores. This setup keeps only `dnsmos_ovrl`. It reads 9 s windows and averages them. Implementation: `rnnoise_metrics.Dnsmos` with `onnxruntime` and `models/dnsmos/sig_bak_ovr.onnx` (section 3.5).
+
 **train_loss and val_loss.** The upstream RNNoise loss (section 10.2): the error between predicted and ideal band gains, weighted toward speech frames, plus a small voice-activity term. It is computed on feature sequences, not on audio. `val_loss` uses `features/val.f32`, which is never trained on.
 
 ### 13.3 Reading them together
@@ -1073,7 +1093,7 @@ All audio metrics resample both signals to 16 kHz first and trim them to the sam
 - `val_loss` up while `train_loss` goes down: overfitting.
 - If the trained model does not beat the pretrained model on the test pairs, keep the pretrained one.
 
-The metrics to report: **PESQ, STOI, SI-SDR (with SI-SDRi), fwSegSNR**.
+The metrics to report: **PESQ, STOI, SI-SDR (with SI-SDRi), fwSegSNR, DNSMOS OVRL**. On a recording with no clean file, only DNSMOS OVRL can be computed.
 
 ### 13.4 Where the metrics are used
 
@@ -1090,7 +1110,7 @@ The metrics to report: **PESQ, STOI, SI-SDR (with SI-SDRi), fwSegSNR**.
 | --- | --- |
 | Metric names, ranges, which need a clean file | `scripts/rnnoise_metrics.py`, the `METRICS` and `METRIC_COLUMNS` tables at the top |
 | Scoring rate (16 kHz) | `scripts/rnnoise_metrics.py`, `METRIC_RATE` |
-| Each metric | `scripts/rnnoise_metrics.py`: `pesq_wb()`, `stoi()`, `si_sdr()`, `fw_seg_snr()` |
+| Each metric | `scripts/rnnoise_metrics.py`: `pesq_wb()`, `stoi()`, `si_sdr()`, `fw_seg_snr()`, class `Dnsmos` |
 | Running a chosen set | `scripts/rnnoise_metrics.py`, `score()` |
 | Which metrics can rank checkpoints, and lower-is-better ones | `scripts/train.py`, `SELECTABLE` and `LOSS_METRICS` at the top |
 | Validation scoring loop | `scripts/train.py`, class `Validator` |
@@ -1143,6 +1163,7 @@ It writes `runs/upstream_ft/checkpoints/rnnoise_<epoch>.pth` every epoch. Those 
 | Only one GPU busy | Pass `--gpus 0,1`. Check the `devices:` line and `torch.cuda.device_count()`. Unset `CUDA_VISIBLE_DEVICES` if it hides a GPU |
 | `... cannot fill one batch` | Fewer sequences than `--batch-size × GPUs`. Lower `--batch-size` or raise `--train-sequences` |
 | CUDA out of memory | Lower `--batch-size` (per GPU) or `--sequence-length` |
+| `--val-metrics includes dnsmos but ... is missing` or `DNSMOS model not found` | Section 3.5, or leave `dnsmos` out of `--metrics` |
 | `pesq` fails to install, or fails with NumPy 2 | `sudo apt-get install python3-dev`, and use the pinned `numpy==1.24.3` |
 | `ffmpeg is not on PATH` | Install ffmpeg (section 3.1) |
 | `analysis plots skipped (No module named 'matplotlib')` | `python3 -m pip install matplotlib==3.9.4`, then `python3 scripts/plot_run.py runs/<name>` |
