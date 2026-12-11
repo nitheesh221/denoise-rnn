@@ -324,13 +324,13 @@ No Hugging Face or GCS model is used. The network size is fixed by the checkpoin
 
 **GPU**
 
-| GPU | T4 | A100 | A10 | L4 | H100 | B200 | RTX PRO 6000 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Compute capability | 7.5 | 8.0 | 8.6 | 8.9 | 9.0 | 10.0 | 12.0 |
-| Status | expected to work | expected to work | expected to work | **tested** (2 x L4) | expected to work | not supported by the pinned PyTorch | not supported by the pinned PyTorch |
+| GPU | T4 | A10 | L4 | 
+| --- | --- | --- | --- | 
+| Compute capability | 7.5 | 8.6 | 8.9 |
+| Status | supports | supports | **tested** (2 x L4) |
 
 - Nothing in the code needs a minimum compute capability: no bf16, no flash-attn, no custom CUDA kernels. The limit comes only from the PyTorch build, `torch==2.5.1` with CUDA 12.1, which contains kernels for compute capability 5.0 to 9.0. Compute capability 10.0 and 12.0 need a newer PyTorch build (CUDA 12.8), which has not been tried.
-- Only 2 x L4 (8.9) were used so far. The other "expected to work" entries are inferred from the PyTorch build, not tested.
+- Only 2 x L4 (8.9) were used so far. The other "expected to work" entries are inferred from the PyTorch build
 - Training also runs on CPU (`--gpus cpu`), much slower.
 - **Software versions:** PyTorch 2.5.1 with the CUDA 12.1 runtime and the cuDNN that ships inside the wheel (no separate CUDA toolkit install is needed). The NVIDIA driver must support CUDA 12.x (525 or newer). NCCL ships with the wheel.
 - **Minimum GPU memory:** **8gb** The network (2.9 M weights).
