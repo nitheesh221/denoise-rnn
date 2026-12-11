@@ -3,11 +3,6 @@
 Project: speech denoising by fine-tuning (or training from scratch) the Xiph RNNoise network.
 The model has 2,884,769 weights (2 convolutions and 3 GRU layers of 384 units). It works on 48 kHz mono audio in 10 ms frames and predicts 32 band gains and a speech-activity (VAD) value per frame.
 
-**Scope of ML-Studio for this project: training, testing (evaluation) and analysis.**
-Datasets are made and uploaded in a separate data dashboard. ML-Studio never builds a dataset. The user picks a ready dataset in the ML-Studio flow, and ML-Studio passes that dataset's folder to the training command as `--dataset <folder>` (section 2.1).
-The dataset-building scripts stay in the repository, but ML-Studio does not call them. How a dataset is downloaded and built is `data_studio_readme.md`. A variant of this document that also covers dataset building is `ml_studio_readme_with_data_prep.md`.
-
-Items marked **TODO(measure)** are numbers nobody has measured yet (section 6.5). Everything else was taken from the code or from runs that were made.
 
 ---
 
