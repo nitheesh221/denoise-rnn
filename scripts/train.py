@@ -33,7 +33,7 @@ import rnnoise_tools as rt  # noqa: E402
 
 FEATURE_DIM = 98
 LOSS_METRICS = {"train_loss", "val_loss"}
-SELECTABLE = ["auto", "val_loss", "train_loss", "pesq", "stoi", "si_sdr", "si_sdri", "fwsegsnr", "dnsmos_sig", "dnsmos_bak", "dnsmos_ovrl"]
+SELECTABLE = ["auto", "val_loss", "train_loss", "pesq", "stoi", "si_sdr", "si_sdri", "fwsegsnr", "dnsmos_ovrl"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -117,7 +117,7 @@ def resolve_args(args: argparse.Namespace) -> None:
         else:
             args.select_metric = "train_loss"
     needs = {"pesq": "pesq", "stoi": "stoi", "si_sdr": "si_sdr", "si_sdri": "si_sdr", "fwsegsnr": "fwsegsnr",
-             "dnsmos_sig": "dnsmos", "dnsmos_bak": "dnsmos", "dnsmos_ovrl": "dnsmos"}
+             "dnsmos_ovrl": "dnsmos"}
     if args.select_metric in needs and needs[args.select_metric] not in args.metrics:
         sys.exit(f"--select-metric {args.select_metric} needs '{needs[args.select_metric]}' in --val-metrics")
     if args.patience < 0:

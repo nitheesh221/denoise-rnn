@@ -333,7 +333,7 @@ Computed on the held-out test pairs by `scripts/infer.py --clean-dir ... --metri
 | `si_sdr` | scale-invariant signal-to-distortion ratio, dB | about -20 to 30 |
 | `si_sdri` | `si_sdr` of the denoised file minus `si_sdr` of the noisy file, dB | positive = improved |
 | `fwsegsnr` | frequency-weighted segmental SNR, dB | -10 to 35 |
-| `dnsmos_sig`, `dnsmos_bak`, `dnsmos_ovrl` | DNSMOS P.835, no clean reference needed; optional, needs `onnxruntime` and `models/dnsmos/sig_bak_ovr.onnx` | 1 to 5 |
+| `dnsmos_ovrl` | DNSMOS P.835 overall, no clean reference needed; optional, needs `onnxruntime` and `models/dnsmos/sig_bak_ovr.onnx` | 1 to 5 |
 
 The trained model is better than the pretrained one when PESQ, STOI, fwSegSNR and SI-SDRi are all higher on the test pairs. The default checkpoint ranking metric is `pesq` when it is requested.
 
@@ -376,7 +376,7 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--lr` | starting learning rate | 1e-4 (fine-tune). Use 1e-3 with `--init none` | float > 0 | Basic |
 | `--gpus` | devices | `auto` | `auto`, `all`, `cpu`, or list such as `0` or `0,1` | Basic |
 | `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic |
-| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr`, `dnsmos_sig`, `dnsmos_bak`, `dnsmos_ovrl` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
+| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr`, `dnsmos_ovrl` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
 | `--top-n` | best checkpoints to keep | 3 | int >= 1 | Advanced |
 | `--last-n` | newest epochs to keep in `checkpoints/last_n/` (1 = `last.pth` only) | 1 | int >= 1 | Advanced |
 | `--val-every` | validate every N epochs (the last epoch always) | 1 | int >= 1 | Advanced |

@@ -30,7 +30,7 @@ METRICS: dict[str, MetricInfo] = {
     "stoi": MetricInfo("stoi", True, "", "0 to 1", "short-time objective intelligibility"),
     "si_sdr": MetricInfo("si_sdr", True, "dB", "about -20 to 30", "scale-invariant signal-to-distortion ratio"),
     "fwsegsnr": MetricInfo("fwsegsnr", True, "dB", "-10 to 35", "frequency-weighted segmental SNR"),
-    "dnsmos": MetricInfo("dnsmos", False, "MOS", "1 to 5", "DNSMOS P.835 SIG, BAK, OVRL (no clean reference)"),
+    "dnsmos": MetricInfo("dnsmos", False, "MOS", "1 to 5", "DNSMOS P.835 overall (no clean reference)"),
 }
 
 # Column names produced by each metric.
@@ -39,7 +39,7 @@ METRIC_COLUMNS: dict[str, list[str]] = {
     "stoi": ["stoi"],
     "si_sdr": ["si_sdr"],
     "fwsegsnr": ["fwsegsnr"],
-    "dnsmos": ["dnsmos_sig", "dnsmos_bak", "dnsmos_ovrl"],
+    "dnsmos": ["dnsmos_ovrl"],
 }
 
 
@@ -214,7 +214,7 @@ def score(
         elif name == "dnsmos":
             if dnsmos is None:
                 raise ValueError("dnsmos requested but no DNSMOS model was loaded")
-            out.update(dnsmos(enhanced_16))
+            out["dnsmos_ovrl"] = dnsmos(enhanced_16)["dnsmos_ovrl"]
     return out
 
 

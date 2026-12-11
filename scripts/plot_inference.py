@@ -31,10 +31,10 @@ SAMPLE_RATE = 48000
 NFFT = 512
 DPI = 100
 SNR_PATTERN = re.compile(r"snr(-?\d+(?:\.\d+)?)")
-ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr", "dnsmos_sig", "dnsmos_bak", "dnsmos_ovrl"]
+ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr", "dnsmos_ovrl"]
 LABELS = {
     "pesq": "PESQ", "stoi": "STOI", "si_sdr": "SI-SDR (dB)", "fwsegsnr": "fwSegSNR (dB)",
-    "dnsmos_sig": "DNSMOS SIG", "dnsmos_bak": "DNSMOS BAK", "dnsmos_ovrl": "DNSMOS OVRL",
+    "dnsmos_ovrl": "DNSMOS OVRL",
 }
 NOISY_COLOR, DENOISED_COLOR = "tab:red", "tab:green"
 

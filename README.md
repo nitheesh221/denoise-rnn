@@ -598,7 +598,7 @@ done. run folder: .../runs/online_v1_ft
 | --- | --- | --- |
 | `pesq`, `stoi`, `si_sdr`, `fwsegsnr` | higher | that metric in `--val-metrics` |
 | `si_sdri` | higher | `si_sdr` in `--val-metrics` |
-| `dnsmos_sig`, `dnsmos_bak`, `dnsmos_ovrl` | higher | `dnsmos` in `--val-metrics` |
+| `dnsmos_ovrl` | higher | `dnsmos` in `--val-metrics` |
 | `val_loss` | lower | `features/val.f32` |
 | `train_loss` | lower | nothing. Weakest choice, because it cannot detect overfitting |
 | `auto` | | `pesq` if requested, else the first requested metric, else `val_loss`, else `train_loss` |
@@ -918,7 +918,7 @@ python3 scripts/infer.py --model runs/online_v1_ft/checkpoints/best.pth \
 | `model` | The `--model` value |
 | `input_rate` | Sample rate of the input file |
 | `duration_s`, `process_s`, `realtime_factor` | Audio length, processing time, and how many times faster than real time |
-| `pesq`, `stoi`, `si_sdr`, `fwsegsnr`, `dnsmos_sig`, `dnsmos_bak`, `dnsmos_ovrl` | Scores of the denoised file (only the requested ones) |
+| `pesq`, `stoi`, `si_sdr`, `fwsegsnr`, `dnsmos_ovrl` | Scores of the denoised file (only the requested ones) |
 | `<metric>_input` | The same score for the input before denoising |
 | `si_sdri` | `si_sdr − si_sdr_input` |
 
@@ -991,8 +991,6 @@ Denoising has no "accuracy", because nothing is classified. Instead each metric 
 | SI-SDR | `si_sdr` | yes | about −20 to 30 dB | **higher** | How much of the output is the clean speech vs. noise and distortion |
 | SI-SDRi | `si_sdri` | yes | dB, can be negative | **higher** | SI-SDR gained by denoising |
 | fwSegSNR | `fwsegsnr` | yes | −10 to 35 dB | **higher** | Per-band, per-frame SNR weighted toward speech bands |
-| DNSMOS SIG | `dnsmos_sig` | no | 1 to 5 | **higher** | Predicted speech quality |
-| DNSMOS BAK | `dnsmos_bak` | no | 1 to 5 | **higher** | Predicted background quality (less noise left) |
 | DNSMOS OVRL | `dnsmos_ovrl` | no | 1 to 5 | **higher** | Predicted overall quality |
 | Training loss | `train_loss` | | ≥ 0 | **lower** | Training error on training data |
 | Validation loss | `val_loss` | | ≥ 0 | **lower** | Same error on validation data |
@@ -1013,16 +1011,16 @@ All audio metrics resample both signals to 16 kHz first and trim them to the sam
 
 **fwSegSNR (frequency-weighted segmental SNR).** In 30 ms frames, both signals are split into 25 critical bands, and the SNR of each band is computed (clean vs. clean-minus-output difference). Bands are weighted by the clean energy (raised to 0.2), so speech bands count most. Each frame's score is clipped to −10..35 dB, then all frames are averaged. It suits RNNoise, which also works per band. Implementation: `rnnoise_metrics.fw_seg_snr()` (Loizou's formulation, as in pysepm).
 
-**DNSMOS P.835 (SIG, BAK, OVRL).** A neural network from Microsoft, trained to predict the scores human listeners give under ITU-T P.835. It scores the denoised audio alone, without a clean reference: SIG for speech quality, BAK for background-noise quality, OVRL for overall. It is the only option for real recordings that have no clean version. It analyzes 9 s windows and averages them. Implementation: `rnnoise_metrics.Dnsmos` with `onnxruntime` and `sig_bak_ovr.onnx`.
+**DNSMOS P.835 OVRL.** A neural network from Microsoft, trained to predict the scores human listeners give under ITU-T P.835. It scores the denoised audio alone, without a clean reference, and this setup keeps only the overall score (`dnsmos_ovrl`). It is the only option for real recordings that have no clean version. It analyzes 9 s windows and averages them. The model file still emits speech and background scores internally; they are not logged or plotted. Implementation: `rnnoise_metrics.Dnsmos` with `onnxruntime` and `sig_bak_ovr.onnx`.
 
 **train_loss and val_loss.** The upstream RNNoise loss (section 10.2): the error between predicted and ideal band gains, weighted toward speech frames, plus a small voice-activity term. It is computed on feature sequences, not on audio. `val_loss` uses `features/val.f32`, which is never trained on.
 
 ### 13.3 Reading them together
 
 - PESQ, STOI, fwSegSNR up and SI-SDRi positive: the model is better.
-- PESQ or BAK up but STOI or SIG down: noise is removed at the cost of the speech. Listen before using it.
+- PESQ up but STOI down: noise is removed at the cost of the speech. Listen before using it.
 - `val_loss` up while `train_loss` goes down: overfitting.
-- Only DNSMOS available (real recordings): BAK up without SIG going down is good.
+- Only DNSMOS available (real recordings): `dnsmos_ovrl` up is good.
 - If the trained model does not beat the pretrained model on the test pairs, keep the pretrained one.
 
 The five to report: **PESQ, STOI, SI-SDR (with SI-SDRi), fwSegSNR, DNSMOS**.
