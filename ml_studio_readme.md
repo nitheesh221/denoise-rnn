@@ -242,35 +242,6 @@ For a trustworthy test score the data dashboard should keep the speakers and noi
 
 A dataset with all four parts is the full flow.
 
-### 2.7 Check before training
-
-Run this on `$DATASET` before starting; it prints the numbers that the training banner will use and lists problems. (Tested on a dataset folder with 100 train sequences, 20 val sequences and 32 val and test pairs, and with one deliberately missing file.)
-
-```bash
-python3 - "$DATASET" <<'PY'
-import csv, sys
-from pathlib import Path
-d = Path(sys.argv[1]); seq = 2000 * 98 * 4; problems = []
-def sequences(p):
-    return p.stat().st_size // seq if p.is_file() else None
-train, val = d / "features" / "train.f32", d / "features" / "val.f32"
-print("train sequences:", sequences(train), "| val sequences:", sequences(val))
-if not train.is_file(): problems.append("features/train.f32 is missing")
-elif train.stat().st_size % seq: problems.append("train.f32 is not a whole number of 2000-frame sequences")
-for split in ("val", "test"):
-    table = d / split / "mixes.csv"
-    if not table.is_file():
-        print(f"{split}: no mixes.csv ({'validation metrics' if split == 'val' else 'test evaluation'} not possible)"); continue
-    rows = list(csv.DictReader(open(table)))
-    missing = [r[c] for r in rows for c in ("clean", "noisy") if not (table.parent / r[c]).is_file()]
-    print(f"{split}: {len(rows)} clean/noisy pairs, {len(missing)} files missing")
-    if missing: problems.append(f"{split}/mixes.csv points to missing files, for example {missing[0]}")
-print("PROBLEMS:", problems or "none")
-PY
-```
-
-Also remember: `--batch-size` x number of GPUs must not exceed the number of training sequences (section 6.4).
-
 ### 2.8 How the dataset is prepared for training
 
 ML-Studio does not run these steps. The data dashboard does, and the folder it hands over is what section 2.1 reads.
@@ -284,12 +255,12 @@ ML-Studio does not run these steps. The data dashboard does, and the folder it h
 
 ```bash
 python3 scripts/download_small_dataset.py --root . \
-  --speech-count 300 --noise-count 100 --noise-seconds 15
+  --speech-count 100 --noise-count 26 --noise-seconds 15
 
 python3 scripts/build_dataset.py \
   --speech-dir data/raw/online/speech \
   --noise-dir  data/raw/online/noise \
-  --out data/dataset/online_300 \
+  --out data/dataset/online_100 \
   --train-sequences 1000 --val-sequences 100 \
   --jobs 8
 ```
