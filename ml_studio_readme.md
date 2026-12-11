@@ -28,7 +28,7 @@ cd ..
 python3.10 -m venv .venv && source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
-
+Needs Python 3.9 to 3.11 and `numpy<2` my exact version is `Python 3.10.22`
 The commands above are the tested route. For the image, training, evaluation and inference only use these parts of the upstream checkout: `src/*.c`, `include/`, `examples/rnnoise_demo.c`, `torch/rnnoise/` and the downloaded weights (`models/rnnoise10Gb_15.pth` and `rnnoise_data-<hash>.tar.gz`). `./configure` and `make` are not used by them (only by dataset building, which is not part of ML-Studio), so `./download_model.sh` can replace `./autogen.sh` and the two build steps. That shorter route was read from the code and has not been run end to end.
 
 All commands run from the project folder (`rnnoise_train/`), never from inside `rnnoise/`.
