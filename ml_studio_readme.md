@@ -536,8 +536,7 @@ LoRA and other fine-tuning methods do not apply: the whole network (2.9 M weight
 | Config | a 100-sequence dataset, `--batch-size 8`, 2 x L4, fp32 |
 | Training speed | about 6.7 steps per second (6 steps per epoch) |
 | Validation cost | every validated epoch exports and compiles a denoiser (about 10 s) and scores all val pairs, so validation takes longer than the training steps on a small dataset |
-| GPU memory | **TODO(measure)** |
-| Total time for a stated config | **TODO(measure)** |
+| GPU memory | **8gb-9gb** |
 
 ### 6.4 Known limits
 
