@@ -31,10 +31,9 @@ SAMPLE_RATE = 48000
 NFFT = 512
 DPI = 100
 SNR_PATTERN = re.compile(r"snr(-?\d+(?:\.\d+)?)")
-ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr", "dnsmos_ovrl"]
+ORDER = ["pesq", "stoi", "si_sdr", "fwsegsnr"]
 LABELS = {
     "pesq": "PESQ", "stoi": "STOI", "si_sdr": "SI-SDR (dB)", "fwsegsnr": "fwSegSNR (dB)",
-    "dnsmos_ovrl": "DNSMOS OVRL",
 }
 NOISY_COLOR, DENOISED_COLOR = "tab:red", "tab:green"
 
@@ -81,7 +80,7 @@ def num_text(value: float, digits: int = 3) -> str:
     return f"{value:.{digits}f}" if finite(value) else "-"
 
 
-RANK_METRICS = ["pesq", "si_sdr", "stoi", "fwsegsnr", "dnsmos_ovrl"]
+RANK_METRICS = ["pesq", "si_sdr", "stoi", "fwsegsnr"]
 
 
 class SampleKeeper:
@@ -125,7 +124,7 @@ class SampleKeeper:
         if not self.ranked:
             files = [(name, noisy, enhanced, "first file") for name, noisy, enhanced in self.first]
             return files, (f"The first {len(files)} file(s), because there are no scores to rank by "
-                           "(needs --clean-dir and --metrics, or the dnsmos metric).")
+                           "(needs --clean-dir and --metrics).")
         label = LABELS.get(self.metric, self.metric)
         worst = self.ranked[: self.worst_n]
         worst_ids = {id(item) for item in worst}

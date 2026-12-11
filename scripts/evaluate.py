@@ -44,7 +44,6 @@ def main() -> None:
     parser.add_argument("--enhanced", type=Path)
     parser.add_argument("--noisy", type=Path)
     parser.add_argument("--metrics", default="pesq,stoi,si_sdr,fwsegsnr", help="none, all, or a list")
-    parser.add_argument("--dnsmos-onnx", type=Path, default=rt.default_dnsmos_path())
     parser.add_argument("--compensate-ms", type=float, default=0.0, help="drop this much from the start of clean/noisy. Keep 0 for files written by infer.py, which are already aligned")
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args()
@@ -55,15 +54,14 @@ def main() -> None:
     if args.enhanced is None:
         parser.error("--enhanced is required unless --self-test is set")
     metrics = rm.parse_metric_list(args.metrics)
-    dnsmos = rm.Dnsmos(args.dnsmos_onnx) if "dnsmos" in metrics else None
     enhanced = rt.load_audio(args.enhanced)
     delay = int(round(args.compensate_ms * rt.SAMPLE_RATE / 1000.0))
     clean = rt.load_audio(args.clean)[delay:] if args.clean else None
     noisy = rt.load_audio(args.noisy)[delay:] if args.noisy else None
     result = {"enhanced": str(args.enhanced), "clean": str(args.clean or ""), "noisy": str(args.noisy or "")}
-    result["scores"] = rm.score(metrics, enhanced, rt.SAMPLE_RATE, clean, dnsmos)
+    result["scores"] = rm.score(metrics, enhanced, rt.SAMPLE_RATE, clean)
     if noisy is not None:
-        result["scores_noisy"] = rm.score(metrics, noisy, rt.SAMPLE_RATE, clean, dnsmos)
+        result["scores_noisy"] = rm.score(metrics, noisy, rt.SAMPLE_RATE, clean)
         if "si_sdr" in result["scores"] and "si_sdr" in result["scores_noisy"]:
             result["si_sdri"] = result["scores"]["si_sdr"] - result["scores_noisy"]["si_sdr"]
     print(f"{'metric':12s} {'enhanced':>10s} {'noisy':>10s}")
