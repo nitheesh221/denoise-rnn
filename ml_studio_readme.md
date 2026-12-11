@@ -514,15 +514,10 @@ Values seen on 2 x L4 (use them for the size of the numbers, not as exact target
 | Fine-tune the pretrained model | `--init pretrained` (default), `--lr 1e-4` |
 | Train from random weights | `--init none --lr 1e-3` |
 | Continue from an earlier run's weights | `--init <run>/checkpoints/best.pth` |
-| Sparsity options | `--sparsity keep`, `schedule`, `none` |
-| 1 GPU | `--gpus 0` |
-| Multi-GPU (DDP) | `--gpus 0,1` or `--gpus all` |
-| CPU | `--gpus cpu` (tiny dataset only) |
+| Multi-GPU (DDP) | single, `--gpus 0,1` or `--gpus all` |
 | Resume from a checkpoint | `--resume <run>/checkpoints/last.pth --epochs <larger number>`, and also from a file in `checkpoints/last_n/` |
 | Top-N and last-N checkpoints | `--top-n 3 --last-n 2`; check `top_n.csv` and `checkpoints/last_n/` |
 | Early stopping | `--patience 2`: training stops after 2 validated epochs without a new best, the log prints `early stop after epoch E` and `stopped early at epoch E of N` |
-| Datasets with fewer parts | `train.f32` only (ranked by `train_loss`); with `val.f32` (`--select-metric val_loss`); without `test/` (training works, evaluation is not offered) |
-| Dataset check | the check in section 2.7 prints the right numbers and catches a missing file |
 | Evaluate a trained model | the evaluation commands in section 1.4; compare with `--model pretrained` |
 | Load the final model and predict | the Python snippet in section 4.2, and `infer.py --model best.pth` on one file |
 | Analysis | `analysis/train_report.html` is written after training and by `plot_run.py`; `inference_report.html` with `--plots`; `compare_report.html` with `--compare` |
@@ -534,8 +529,8 @@ LoRA and other fine-tuning methods do not apply: the whole network (2.9 M weight
 | Item | Value |
 | --- | --- |
 | Config | a 100-sequence dataset, `--batch-size 8`, 2 x L4, fp32 |
-| Training speed | about 6.7 steps per second (6 steps per epoch) |
-| Validation cost | every validated epoch exports and compiles a denoiser (about 10 s) and scores all val pairs, so validation takes longer than the training steps on a small dataset |
+| Training speed | about 6.7 steps per second approx (6 steps per epoch) |
+| Validation cost | every validated epoch exports and compiles a denoiser (about 10-15s s) and scores all val pairs, so validation takes longer than the training steps on a small dataset |
 | GPU memory | **8gb-9gb** |
 
 ### 6.4 Known limits
