@@ -61,8 +61,6 @@ Pinned in `requirements.txt`:
 | `pesq` | 0.0.4 | PESQ metric |
 | `pystoi` | 0.4.1 | STOI metric |
 | `matplotlib` | 3.9.4 | `train_report.html` and `inference_report.html` |
-| `onnxruntime` | 1.19.2, optional | only for the `dnsmos` metric (commented out in `requirements.txt`) |
-
 ### 1.3 What must be compiled or installed on the system
 
 | Item | Why |
@@ -305,7 +303,7 @@ No Hugging Face or GCS model is used. The network size is fixed by the checkpoin
 - **Precision:** fp32 only. There is no autocast, bf16 or fp16 path.
 - **Multi-GPU:** supported on one machine with PyTorch DistributedDataParallel (one process per GPU via `mp.spawn`, NCCL backend; gloo on CPU). Chosen with `--gpus` (`auto`, `all`, `0`, `0,1`, `cpu`). `--batch-size` is per GPU. Validation runs on the first GPU only. DeepSpeed and multi-node are not supported.
 - **Disk and memory on the training machine:** the training features are memory-mapped, so they do not have to fit in RAM. Space is needed for the dataset (1,000 training sequences = 784 MB) and the run folder (each checkpoint is about 12 MB, and `last.pth` about 35 MB because it also holds the optimizer state; these sizes follow from the 2.9 M weights and have not been checked on disk).
-- **Tokens or credentials:** none are needed. The only download is the pretrained weights from `media.xiph.org`, at image build time (and, optionally, the DNSMOS ONNX file from GitHub). Nothing must be put in the code or README.
+- **Tokens or credentials:** none are needed. The only download is the pretrained weights from `media.xiph.org`, at image build time. Nothing must be put in the code or README.
 
 ---
 
@@ -377,8 +375,6 @@ Computed on the held-out test pairs by `scripts/infer.py --clean-dir ... --metri
 | `si_sdr` | scale-invariant signal-to-distortion ratio, dB | about -20 to 30 |
 | `si_sdri` | `si_sdr` of the denoised file minus `si_sdr` of the noisy file, dB | positive = improved |
 | `fwsegsnr` | frequency-weighted segmental SNR, dB | -10 to 35 |
-| `dnsmos_ovrl` | DNSMOS P.835 overall, no clean reference needed; optional, needs `onnxruntime` and `models/dnsmos/sig_bak_ovr.onnx` | 1 to 5 |
-
 The trained model is better than the pretrained one when PESQ, STOI, fwSegSNR and SI-SDRi are all higher on the test pairs. The default checkpoint ranking metric is `pesq` when it is requested.
 
 ---
@@ -399,8 +395,8 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--batch-size` | sequences per GPU per step | 16 | int >= 1; **training sequences / number of GPUs must be at least this** | Basic |
 | `--lr` | starting learning rate | 1e-4 (fine-tune). Use 1e-3 with `--init none` | float > 0 | Basic |
 | `--gpus` | devices | `auto` | `auto`, `all`, `cpu`, or list such as `0` or `0,1` | Basic |
-| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic; needs `val/mixes.csv` |
-| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr`, `dnsmos_ovrl` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
+| `--val-metrics` | audio metrics computed on the val pairs each validated epoch | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` | Basic; needs `val/mixes.csv` |
+| `--select-metric` | value that ranks checkpoints | `auto` (pesq, else first metric, else val_loss, else train_loss) | `auto`, `val_loss`, `train_loss`, `pesq`, `stoi`, `si_sdr`, `si_sdri`, `fwsegsnr` | Basic; the metric must be in `--val-metrics` (`val_loss` needs `features/val.f32`) |
 | `--top-n` | best checkpoints to keep | 3 | int >= 1 | Advanced |
 | `--last-n` | newest epochs to keep in `checkpoints/last_n/` (1 = `last.pth` only) | 1 | int >= 1 | Advanced |
 | `--val-every` | validate every N epochs (the last epoch always) | 1 | int >= 1 | Advanced |
@@ -419,7 +415,6 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--sequence-length` | frames per training item | 2000 | int >= 1 | Expert; keep 2000 unless the features were made for another length |
 | `--cond-size`, `--gru-size` | network widths | from `--init` (128, 384) | int | Expert; change only with `--init none` |
 | `--train-features`, `--val-features`, `--val-mixes` | explicit file paths instead of the paths derived from `--dataset` | derived from `--dataset` | files | Expert |
-| `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only with the `dnsmos` metric |
 | `--rnnoise-dir` | upstream checkout | `./rnnoise` or `$RNNOISE` | folder | Expert |
 
 ### 5.2 `scripts/infer.py` (evaluation and inference)
@@ -430,7 +425,7 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--input` | one audio file or a folder | required | path | Basic |
 | `--output` | output folder (or `.wav` path for one file) | required | path | Basic |
 | `--clean-dir` | clean references with the same file names | none | folder (`$DATASET/test/mixes/clean`) | Basic; needed for pesq, stoi, si_sdr, fwsegsnr |
-| `--metrics` | metrics to compute | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr,dnsmos` | Basic |
+| `--metrics` | metrics to compute | `none` | `none`, `all`, or a list from `pesq,stoi,si_sdr,fwsegsnr` | Basic |
 | `--plots` | write `analysis/inference_report.html` | off | flag | Basic |
 | `--plot-best` | waveform and spectrogram plots for the N files that improved most | 2 | int >= 0 | Advanced; only with `--plots` |
 | `--plot-worst` | same for the N files that improved least or got worse | 2 | int >= 0 | Advanced; only with `--plots` |
@@ -438,7 +433,6 @@ Level: **Basic** = always shown, **Advanced** = after "Show advanced options", *
 | `--recursive` | also process sub-folders | off | flag | Advanced |
 | `--keep-input-rate` | write each output at its input sample rate | off (48 kHz) | flag | Advanced |
 | `--csv` | results CSV path | `<output>/inference.csv` | path | Expert |
-| `--dnsmos-onnx` | DNSMOS model file | `models/dnsmos/sig_bak_ovr.onnx` | file | Expert; only with `dnsmos` |
 | `--rnnoise-dir`, `--cache-dir` | upstream checkout, compiled-model cache | `./rnnoise`, `./.cache` | folders | Expert |
 
 ### 5.3 `scripts/plot_run.py` and `scripts/plot_inference.py --compare` (analysis)
@@ -523,7 +517,6 @@ LoRA and other fine-tuning methods do not apply: the whole network (2.9 M weight
 - `torch==2.5.1` with CUDA 12.1 does not support compute capability 10.0 or 12.0 (B200, RTX PRO 6000).
 - Validation and inference compile C code with `gcc` at first use of a checkpoint (about 10 s each).
 - Training on very few speakers or a few noise types overfits early. The report's "Findings" section points this out.
-- The DNSMOS metric needs `onnxruntime==1.19.2` and the ONNX file, both optional.
 - Checkpoints are saved as pickled dictionaries; `torch.load(..., weights_only=False)` is required with newer PyTorch versions.
 
 ### 6.5 Still to be measured

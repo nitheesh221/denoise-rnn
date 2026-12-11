@@ -16,6 +16,3 @@ pystoi==0.4.1
 
 # analysis plots and report (scripts/plot_run.py, written at the end of training)
 matplotlib==3.9.4
-
-# optional, only for the dnsmos metric
-# onnxruntime==1.19.2
