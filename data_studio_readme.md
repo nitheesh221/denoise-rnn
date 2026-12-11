@@ -138,4 +138,34 @@ python3 scripts/train.py --dataset data/dataset/online_300 --output runs/<name> 
 | `features/val.f32` | `val_loss` |
 | `val/mixes.csv` | PESQ, STOI, SI-SDR, fwSegSNR, which pick `best.pth` |
 
-`test/mixes/` is not read during training. After training, score it with `infer.py --input <dataset>/test/mixes/noisy --clean-dir <dataset>/test/mixes/clean`.
+`test/mixes/` is not read during training. Inference scores it afterwards. Section 1.7 is the folder it needs.
+
+### 1.7 What `infer.py` needs
+
+`infer.py` does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`. It reads audio files only. The build already lays the test set out in the shape it expects.
+
+```text
+data/dataset/online_300/test/mixes/
+  noisy/   the files to denoise. One wav per pair. This is --input
+  clean/   the matching reference, same file name. This is --clean-dir
+```
+
+```bash
+DS=data/dataset/online_300
+python3 scripts/infer.py --model runs/<name>/checkpoints/best.pth \
+  --input $DS/test/mixes/noisy --clean-dir $DS/test/mixes/clean \
+  --output outputs/<name>_best --metrics pesq,stoi,si_sdr,fwsegsnr --plots
+```
+
+| Rule | What it means |
+| --- | --- |
+| `--input` is the noisy folder | every audio file directly in that folder is denoised. Sub-folders are skipped unless you pass `--recursive` |
+| `--clean-dir` is the clean folder | a score is computed only when a clean file has the same name. `arctic_a0001.wav` in `noisy/` matches `arctic_a0001.wav` in `clean/` |
+| Same names, not the CSV | `test/mixes.csv` is not read. The file name is the link between the two sides |
+| One file is enough | `--input noisy.wav --output denoised.wav` denoises that file. Scores still need `--clean-dir` and `--metrics` |
+| Accepted types | `.wav .flac .mp3 .ogg .m4a .aac .opus .webm .wma`, any sample rate, mono or stereo. The output is 48 kHz mono wav unless you pass `--keep-input-rate` |
+| No clean file | the file is still denoised and written. PESQ, STOI, SI-SDR, and fwSegSNR are skipped for it, because each of them needs the clean reference |
+
+Do not pass `--input test/mixes`. That folder holds `clean/` and `noisy/` as sub-folders, so without `--recursive` nothing is found, and with `--recursive` the clean files would be denoised too. Point `--input` at `test/mixes/noisy` and `--clean-dir` at `test/mixes/clean`.
+
+The same shape works for a hand-made set: one folder of noisy files, one folder of clean files, matching names. It does not have to be a dataset built by this dashboard.
