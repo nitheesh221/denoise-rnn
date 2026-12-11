@@ -2,7 +2,7 @@
 
 What this repo can do today, checked against the scripts in `scripts/`. Each item says whether it is supported, what it is for, and why it is missing when it is missing.
 
-The data sections describe the dataset `data/dataset/telugu_demand_500_811` (the 811 run): Telugu clean speech, DEMAND noise, split by speaker with `--val-ratio 0.10 --test-ratio 0.10`, `--train-sequences 500`, `--val-sequences 62`.
+The data sections describe the convergence dataset `data/dataset/online_300`. It is CMU Arctic speech and Xiph synthetic noise, built with the commands below. The split is the default 70% train, 15% val, 15% test (`--val-ratio 0.15 --test-ratio 0.15`), `--seed 1234`, `--train-sequences 1000`, `--val-sequences 100`.
 
 ## Architecture
 
@@ -14,15 +14,28 @@ The network definition, the loss, and the optimizer are Xiph's. These scripts tr
 
 ## Training data
 
-Supported. For the 811 dataset:
+Supported. `online_300` is built from the small public download:
+
+```bash
+python3 scripts/download_small_dataset.py --root . \
+  --speech-count 300 --noise-count 26 --noise-seconds 15
+
+python3 scripts/build_dataset.py \
+  --speech-dir data/raw/online/speech \
+  --noise-dir  data/raw/online/noise \
+  --out data/dataset/online_300 \
+  --train-sequences 1000 --val-sequences 100 \
+  --seed 1234 \
+  --jobs 8
+```
 
 | | Count | Audio |
 |---|---|---|
-| Speech files | 3,809 | 17,146 s (4.76 h), 39 speakers |
-| Noise files | 14 | 4,200 s, one DEMAND environment each |
-| Feature sequences (`features/train.f32`) | 500 | 2.78 h of 20 s mixtures |
+| Speech files | 300 | CMU US SLT Arctic, one speaker. The download prints the total seconds |
+| Noise files | 26 | 15 s each, 390 s in total, cut from Xiph `synthetic_noise.sw` |
+| Feature sequences (`features/train.f32`) | 1,000 | 5.56 h of 20 s mixtures. The file is 784 MB |
 
-The 500 sequences are random 20 s mixes drawn from all 39 training speakers and all 14 training noises. The same speech is reused with a new noise crop and a new level each time, so 2.78 h of mixtures comes out of 4.76 h of clean speech.
+The 1,000 sequences are random 20 s mixes drawn from the 210 training speech files and the 18 training noise files. The same speech is reused with a new noise crop and a new level each time. The download cannot make 100 noise clips of 15 s: the noise file is only 400 s, and 26 clips is what fits.
 
 ## Validation data
 
@@ -30,12 +43,10 @@ Supported. Two different validation sets are built, and they are used for differ
 
 | | Count | Audio | Used for |
 |---|---|---|---|
-| `features/val.f32` | 62 sequences | 0.34 h | `val_loss` only. A fast GPU pass |
-| Clean/noisy pairs (`val/mixes`) | 836 pairs | 1.28 h per side | PESQ, STOI, SI-SDR. This picks `best.pth` when `--select-metric pesq` |
+| `features/val.f32` | 100 sequences | 0.56 h | `val_loss` only. A fast GPU pass |
+| Clean/noisy pairs (`val/mixes`) | 180 pairs | 45 speech files × 4 SNRs | PESQ, STOI, SI-SDR, fwSegSNR. This picks `best.pth` when `--select-metric pesq` |
 
-Both come from the same 4 held-out speakers (1,156 s of speech) and 2 held-out noises. The pairs are every validation speech file mixed at 0, 5, 10 and 15 dB. `val.f32` is 62 random 20 s windows from that same audio.
-
-A smaller pair list, `val/mixes_10.csv` (224 pairs, about 0.34 h), was cut by hand so validation would match the 10% size. The build writes the full 836.
+Both come from the same 45 held-out speech files and 4 held-out noise files (60 s of noise). The pairs are every validation speech file mixed at 0, 5, 10 and 15 dB. `val.f32` is 100 random 20 s windows from that same audio.
 
 ## Test data
 
@@ -43,37 +54,37 @@ Supported. The test split is never read during training.
 
 | | Count | Audio |
 |---|---|---|
-| Speech files | 430 | 2,250 s (0.63 h), 4 speakers |
-| Noise files | 2 | 600 s |
-| Clean/noisy pairs (`test/mixes`) | 1,720 | 2.50 h per side |
+| Speech files | 45 | held out by the file split |
+| Noise files | 4 | 60 s |
+| Clean/noisy pairs (`test/mixes`) | 180 | 45 speech files × 4 SNRs |
 
-`test/split10` (236 pairs, about 0.34 h) is a hand-made subset for a quick check. The number to report is the full 1,720 pairs. Test has no feature file, because nothing trains on it.
+The number to report is those 180 pairs. Test has no feature file, because nothing trains on it. Score `test/mixes/noisy` against `test/mixes/clean`.
 
 ## Data count
 
-Supported. The speaker split was asked for as 80/10/10. Speakers have different amounts of audio, so the hours landed slightly off the round numbers.
+Supported. The file split is 70/15/15. `--seed 1234` fixes which files land in each split.
 
-| Split | Speakers | Share of speech hours | Feature sequences |
+| Split | Speech files | Noise files | Feature sequences |
 |---|---|---|---|
-| Train | 39 | 83.4% | 500 (70% was the target for the sequence count) |
-| Val | 4 | 5.6% | 62 |
-| Test | 4 | 10.9% | none |
+| Train | 210 | 18 (270 s) | 1,000 |
+| Val | 45 | 4 (60 s) | 100 |
+| Test | 45 | 4 (60 s) | none |
 
-The sequence count is a separate knob from the speaker split. 500 and 62 are the feature windows. 3,809, 209 and 430 are the source files.
+The sequence count is a separate knob from the file split. 1,000 and 100 are the feature windows. 210, 45 and 45 are the source speech files.
 
 ## Preprocessing of data
 
 Supported, in `scripts/build_dataset.py`.
 
 1. Decode every file to mono 48 kHz.
-2. Split speech by speaker, so a voice is entirely in train, val, or test. Noise is split by file.
+2. Split by file. All 300 utterances are one speaker, so a speaker split would not hold a voice out. Noise is always split by file.
 3. Concatenate each split into raw PCM.
-4. `dump_features` (Xiph's C tool) cuts random 20 s windows, mixes noise at random levels, and writes `train.f32` and `val.f32`.
+4. `dump_features` (Xiph's C tool) cuts random 20 s windows, mixes noise at random levels, and writes `train.f32` and `val.f32`. That program seeds itself from the process id, so a rebuild with the same `--seed 1234` repeats the split and the val/test wavs and writes different feature files.
 5. For val and test, mix every speech file with a noise at 0, 5, 10 and 15 dB and write the clean and noisy wav pairs.
 
-Reverberation is supported only if you pass `--rir-list`. The 811 build did not, so the data is noise added to dry speech.
+Reverberation is supported only if you pass `--rir-list`. The online_300 build did not, so the data is noise added to dry speech.
 
-`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.10` is 10% of the speakers. They are not percentages and not file counts. `--test-ratio 100` is not 100 files, and `--test-ratio 1` stops, because train must keep at least one speech file and one noise file.
+`--val-ratio` and `--test-ratio` are fractions from 0 to 1. `0.15` is 15% of the files. They are not percentages and not file counts. `--test-ratio 100` is not 100 files, and `--test-ratio 1` stops, because train must keep at least one speech file and one noise file.
 
 Train and val only is `--test-ratio 0`. The would-be test files stay in train, `test/mixes/` is not written, and the val pairs are the only score. A test-only dataset is not a setting. `--val-ratio 0 --test-ratio 0.99 --skip-features` puts 99% of the files in test and skips `train.f32` and `val.f32`.
 
@@ -111,7 +122,7 @@ SFT in the language-model sense (training on prompt and answer text) is not supp
 
 Not supported as a search.
 
-There is no grid search, no random search, and no tuning library. One command is one fixed combination: `--lr`, `--batch-size`, `--epochs`, `--lr-decay`, `--gamma`, `--patience`. To try another combination, start another run with a new `--output` folder. The 811 runs do this: one at `--lr 2e-5` with `--batch-size 16`, and the rerun at `--lr 1e-4` with `--batch-size 8`.
+There is no grid search, no random search, and no tuning library. One command is one fixed combination: `--lr`, `--batch-size`, `--epochs`, `--lr-decay`, `--gamma`, `--patience`. To try another combination, start another run with a new `--output` folder. The online_300 convergence run is `--dataset data/dataset/online_300 --output runs/online_300_lr1e5 --gpus all --epochs 10 --batch-size 16 --lr 1e-5 --val-metrics pesq,stoi,si_sdr,fwsegsnr --select-metric pesq --top-n 3 --last-n 2 --seed 42`.
 
 ## Framework used
 
@@ -151,7 +162,7 @@ Each epoch's time is recorded in `train_log.csv`: `epoch_seconds` for training a
 
 Supported, and it runs after training, not during it.
 
-`scripts/infer.py` denoises a file or a folder and scores it when you pass `--clean-dir` and `--metrics`. It does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`. For the 811 dataset the full test set is `test/mixes/noisy` (`--input`) with clean references of the same file names in `test/mixes/clean` (`--clean-dir`). Point `--input` at `noisy/`, not at `test/mixes`, or the clean files are picked up too. A dataset built with `--test-ratio 0` has no test mixes; score `val/mixes/noisy` against `val/mixes/clean` instead. `scripts/evaluate.py` scores a single clean, noisy, and enhanced trio. `scripts/plot_inference.py --compare` puts two runs side by side.
+`scripts/infer.py` denoises a file or a folder and scores it when you pass `--clean-dir` and `--metrics`. It does not read `features/`, `pcm/`, `manifest.csv`, or `mixes.csv`. For online_300 the test set is `data/dataset/online_300/test/mixes/noisy` (`--input`) with clean references of the same file names in `test/mixes/clean` (`--clean-dir`), 180 pairs. Point `--input` at `noisy/`, not at `test/mixes`, or the clean files are picked up too. A dataset built with `--test-ratio 0` has no test mixes; score `val/mixes/noisy` against `val/mixes/clean` instead. `scripts/evaluate.py` scores a single clean, noisy, and enhanced trio. `scripts/plot_inference.py --compare` puts two runs side by side.
 
 Compare the trained model with `--model pretrained` on the same pairs. The gain that matters is trained PESQ minus pretrained PESQ.
 
@@ -167,7 +178,7 @@ Supported. Pass them as a list to `--val-metrics` during training or `--metrics`
 | SI-SDRi | higher | yes, computed as denoised SI-SDR minus noisy SI-SDR |
 | fwSegSNR | higher | yes |
 
-The 811 runs use `pesq,stoi,si_sdr`. PESQ is the slow one, because it runs on the CPU, one file at a time. With `--val-metrics none` only `val_loss` is computed, and the metric plots are skipped because there are no scores to draw.
+The online_300 run uses `pesq,stoi,si_sdr,fwsegsnr`. PESQ is the slow one, because it runs on the CPU, one file at a time. With `--val-metrics none` only `val_loss` is computed, and the metric plots are skipped because there are no scores to draw.
 
 ## Distribution strategies
 
