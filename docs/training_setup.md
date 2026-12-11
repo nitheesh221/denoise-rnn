@@ -160,7 +160,7 @@ Supported. Pass them as a list to `--val-metrics` during training or `--metrics`
 | SI-SDR | higher | yes |
 | SI-SDRi | higher | yes, computed as denoised SI-SDR minus noisy SI-SDR |
 | fwSegSNR | higher | yes |
-| DNSMOS (SIG, BAK, OVRL) | higher | no, it is a learned listener score and needs the ONNX model |
+| DNSMOS OVRL | higher | no, it is a learned listener score and needs the ONNX model. Only the overall score is recorded |
 
 The 811 runs use `pesq,stoi,si_sdr`. PESQ is the slow one, because it runs on the CPU, one file at a time. With `--val-metrics none` only `val_loss` is computed, and the metric plots are skipped because there are no scores to draw.
 
