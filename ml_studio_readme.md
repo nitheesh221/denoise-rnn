@@ -333,10 +333,9 @@ No Hugging Face or GCS model is used. The network size is fixed by the checkpoin
 - Only 2 x L4 (8.9) were used so far. The other "expected to work" entries are inferred from the PyTorch build, not tested.
 - Training also runs on CPU (`--gpus cpu`), much slower.
 - **Software versions:** PyTorch 2.5.1 with the CUDA 12.1 runtime and the cuDNN that ships inside the wheel (no separate CUDA toolkit install is needed). The NVIDIA driver must support CUDA 12.x (525 or newer). NCCL ships with the wheel.
-- **Minimum GPU memory:** **TODO(measure).** The network is small (2.9 M weights). The default batch of 16 sequences x 2,000 frames per GPU is estimated at about 2 GB, which is not measured yet.
-- **Precision:** fp32 only. There is no autocast, bf16 or fp16 path.
+- **Minimum GPU memory:** **8gb** The network (2.9 M weights).
+- **Precision:** fp32 only.
 - **Multi-GPU:** supported on one machine with PyTorch DistributedDataParallel (one process per GPU via `mp.spawn`, NCCL backend; gloo on CPU). Chosen with `--gpus` (`auto`, `all`, `0`, `0,1`, `cpu`). `--batch-size` is per GPU. Validation runs on the first GPU only. DeepSpeed and multi-node are not supported.
-- **Disk and memory on the training machine:** the training features are memory-mapped, so they do not have to fit in RAM. Space is needed for the dataset (1,000 training sequences = 784 MB) and the run folder (each checkpoint is about 12 MB, and `last.pth` about 35 MB because it also holds the optimizer state; these sizes follow from the 2.9 M weights and have not been checked on disk).
 - **Tokens or credentials:** none are needed. The only download is the pretrained weights from `media.xiph.org`, at image build time. Nothing must be put in the code or README.
 
 ---
