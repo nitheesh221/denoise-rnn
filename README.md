@@ -189,18 +189,6 @@ mkdir -p audio_sample        # copy your files in
 python3 scripts/infer.py --model pretrained --input audio_sample --output outputs/audio_sample_pretrained
 ```
 
-### 3.7 Updating later
-
-```bash
-cd ~/rnnoise_train && git pull
-```
-
-`git pull` updates only the scripts, `README.md`, and `requirements.txt`. Your data, runs, outputs, and the `rnnoise/` checkout are gitignored and never touched.
-
-All commands in this guide run from the project folder (`~/rnnoise_train`), never from inside `rnnoise/`.
-
----
-
 ## 4. Folder structure
 
 ```text
