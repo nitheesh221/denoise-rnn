@@ -54,9 +54,7 @@ Supported. The test split is never read during training.
 
 | | Count | Audio |
 |---|---|---|
-| Speech files | 45 | held out by the file split |
-| Noise files | 4 | 60 s |
-| Clean/noisy pairs (`test/mixes`) | 180 | 45 speech files × 4 SNRs |
+| Clean/noisy pairs (`test/mixes`) | 180 | 45 speech files, 4 SNRs,noise files 4-60s|
 
 The number to report is those 180 pairs. Test has no feature file, because nothing trains on it. Score `test/mixes/noisy` against `test/mixes/clean`.
 
